@@ -42,3 +42,24 @@ jobs:
           "$RUNNER_TEMP/sdk/bin/pip" install openai==3.68.0
           go build -o "$RUNNER_TEMP/modelrouter" .
           "$RUNNER_TEMP/sdk/bin/python" scripts/sdk_smoke.py "$RUNNER_TEMP/modelrouter"
+
+  container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build and exercise the non-root image
+        run: |
+          docker build -t modelrouter:test .
+          docker run --rm --network none --read-only modelrouter:test route --json hi > /dev/null
+          id=$(docker run -d --read-only --tmpfs /state:uid=65532,gid=65532 \
+            -e MODELROUTER_API_KEY=test -e OPENAI_API_KEY=mock \
+            -p 127.0.0.1:8787:8787 modelrouter:test)
+          trap 'docker logs "$id"; docker rm -f "$id"' EXIT
+          curl -fsS --retry 10 --retry-all-errors --retry-delay 1 http://127.0.0.1:8787/readyz
+          curl -fsS -H 'Authorization: Bearer test' -d '{"model":"auto","input":"hello"}' \
+            http://127.0.0.1:8787/v1/route | jq -e '.plan.chosen.model != null'
+          docker stop "$id"
+          docker logs "$id" 2>&1 | grep 'WARN' && exit 1 || true

@@ -1,0 +1,8 @@
+**
+!go.mod
+!go.sum
+!*.go
+!internal/
+!internal/**/*.go
+!internal/**/*.json
+!internal/**/*.jsonl
