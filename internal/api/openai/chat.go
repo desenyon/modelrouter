@@ -79,12 +79,13 @@ type chatTool struct {
 }
 
 type responseFormat struct {
-	Type       string `json:"type"`
-	JSONSchema *struct {
-		Name   string          `json:"name"`
-		Schema json.RawMessage `json:"schema"`
-		Strict bool            `json:"strict"`
-	} `json:"json_schema"`
+	Type       string        `json:"type"`
+	JSONSchema *formatSchema `json:"json_schema"`
+}
+type formatSchema struct {
+	Name   string          `json:"name"`
+	Schema json.RawMessage `json:"schema"`
+	Strict bool            `json:"strict"`
 }
 
 type contentPart struct {
@@ -111,18 +112,32 @@ const MaxBodyBytes = 64 << 20
 // Decode parses a Chat Completions request body.
 func Decode(r io.Reader) (*canon.Request, error) {
 	var cr chatRequest
+	if err := decodeBody(r, &cr, false); err != nil {
+		return nil, err
+	}
+	return cr.canonical()
+}
+
+func decodeBody(r io.Reader, dst any, strict bool) error {
 	limited := &io.LimitedReader{R: r, N: MaxBodyBytes + 1}
 	dec := json.NewDecoder(limited)
-	if err := dec.Decode(&cr); err != nil {
-		return nil, fmt.Errorf("invalid JSON body: %w", err)
+	if strict {
+		dec.DisallowUnknownFields()
+	}
+	if err := dec.Decode(dst); err != nil {
+		return fmt.Errorf("invalid JSON body: %w", err)
 	}
 	var trailing any
 	if err := dec.Decode(&trailing); err != io.EOF {
-		return nil, fmt.Errorf("body must contain exactly one JSON object")
+		return fmt.Errorf("body must contain exactly one JSON object")
 	}
 	if limited.N <= 0 {
-		return nil, fmt.Errorf("body exceeds %d bytes", MaxBodyBytes)
+		return fmt.Errorf("body exceeds %d bytes", MaxBodyBytes)
 	}
+	return nil
+}
+
+func (cr *chatRequest) canonical() (*canon.Request, error) {
 	if cr.MaxTokens < 0 || cr.MaxCompletionTokens < 0 || cr.N < 0 {
 		return nil, fmt.Errorf("token limits and n must not be negative")
 	}

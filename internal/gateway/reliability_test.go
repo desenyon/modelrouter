@@ -362,3 +362,71 @@ func TestProfileRestrictsAutomaticRoutes(t *testing.T) {
 		t.Fatal("profile blocked explicit pin")
 	}
 }
+
+func TestResponsesLifecycleAndCrossProtocolCache(t *testing.T) {
+	s, p := offlineServer(t)
+	w := request(s, "/v1/responses", `{"model":"gpt-6-luna","input":"hi","temperature":0,"stream":true}`, nil)
+	if w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	var events []string
+	var id string
+	for _, line := range strings.Split(w.Body.String(), "\n") {
+		data, ok := strings.CutPrefix(line, "data: ")
+		if !ok {
+			continue
+		}
+		var ev struct {
+			Type     string
+			Seq      int `json:"sequence_number"`
+			Response struct {
+				ID, Status string
+				Usage      struct {
+					Total int `json:"total_tokens"`
+				}
+			}
+		}
+		if err := json.Unmarshal([]byte(data), &ev); err != nil || ev.Seq != len(events) {
+			t.Fatalf("bad event %s", data)
+		}
+		events = append(events, strings.TrimPrefix(ev.Type, "response."))
+		if ev.Type == "response.completed" {
+			if ev.Response.Status != "completed" || ev.Response.Usage.Total != 19 {
+				t.Fatal(data)
+			}
+			id = ev.Response.ID
+		}
+	}
+	if !strings.HasPrefix(id, "resp_") || strings.Join(events, " ") != "created in_progress output_item.added content_part.added output_text.delta output_text.delta output_text.done content_part.done output_item.done completed" {
+		t.Fatal(w.Body.String())
+	}
+	fb := request(s, "/v1/feedback", `{"request_id":"`+id+`","rating":"good"}`, nil)
+	if fb.Code != 200 {
+		t.Fatal(fb.Body.String())
+	}
+	chat := request(s, "/v1/chat/completions", `{"model":"gpt-6-luna","messages":[{"role":"user","content":"hi"}],"temperature":0}`, nil)
+	if chat.Header().Get("X-Modelrouter-Cache") != "HIT" || !strings.Contains(chat.Body.String(), "chat.completion") || p.calls.Load() != 1 {
+		t.Fatal(chat.Body.String())
+	}
+}
+func TestResponsesContracts(t *testing.T) {
+	s, p := offlineServer(t)
+	for _, body := range []string{
+		`{"input":"hi","store":true}`, `{"input":"hi","previous_response_id":"x"}`,
+		`{"input":"hi","tools":[{"type":"web_search"}]}`, `{"input":[{"type":"item_reference"}]}`,
+		`{"input":"hi","text":{"format":{"type":"json_schema","name":"a","schema":{"type":"bogus"}}}}`,
+		`{"input":[{"role":"user","content":[{"type":"input_image","file_id":"x"}]}]}`,
+		`{"input":"hi"}{}`, `{"input":[],"instructions":"hi"}`,
+	} {
+		if w := request(s, "/v1/responses", body, nil); w.Code != 400 {
+			t.Fatalf("accepted %s: %s", body, w.Body.String())
+		}
+	}
+	if p.calls.Load() != 0 {
+		t.Fatal("invalid input reached provider")
+	}
+	w := request(s, "/v1/responses", `{"model":"gpt-6-luna","instructions":"be concise","input":"hi","text":{"format":{"type":"json_schema","name":"a","schema":{"required":["model"]}}}}`, nil)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"type":"output_text"`) {
+		t.Fatal(w.Body.String())
+	}
+}

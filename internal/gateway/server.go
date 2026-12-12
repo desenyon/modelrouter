@@ -221,6 +221,8 @@ func (s *Server) initMetrics() {
 func (s *Server) Handler() http.Handler { return s.mux }
 
 func (s *Server) routes() {
+	s.mux.HandleFunc("POST /v1/responses", s.auth(s.handleChat))
+	s.mux.HandleFunc("POST /responses", s.auth(s.handleChat))
 	s.mux.HandleFunc("POST /v1/chat/completions", s.auth(s.handleChat))
 	s.mux.HandleFunc("POST /chat/completions", s.auth(s.handleChat))
 	s.mux.HandleFunc("POST /v1/route", s.auth(s.handleRoute))
@@ -384,7 +386,11 @@ func newID() string {
 
 func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
-	req, err := apiopenai.Decode(r.Body)
+	decode := apiopenai.Decode
+	if strings.HasSuffix(r.URL.Path, "/responses") {
+		decode = apiopenai.DecodeResponses
+	}
+	req, err := decode(r.Body)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error(), "invalid_request_error")
 		return
@@ -443,8 +449,13 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		if res.Committed {
 			if res.Err != nil {
 				sink.sw.Error(res.Err.Error(), "upstream_error")
-			} else {
-				sink.sw.Close()
+			} else if err := sink.sw.Close(); err != nil {
+				res.Err = provider.Classify(provider.ErrClientGone, "", "")
+			} else if ckey != "" && len(res.Quality) == 0 && res.Final != nil {
+				check := res.Resp
+				if dispatch.Quality(req, &check) == "" {
+					s.cache.Put(ckey, cache.Entry{Resp: res.Resp, At: time.Now(), CostUSD: res.CostUSD, ModelID: res.Final.ModelID, Tier: string(res.Final.Tier), Effort: res.Final.Effort})
+				}
 			}
 		} else if res.Err != nil {
 			s.writeUpstreamError(w, res.Err)
@@ -495,7 +506,7 @@ func (s *Server) respond(w http.ResponseWriter, req *canon.Request, dec *router.
 	if req.Router.Explain {
 		extra = map[string]any{"modelrouter": explain(dec, &res)}
 	}
-	body, err := apiopenai.Encode("chatcmpl-"+reqID, res.Final.Model.UpstreamID, res.Resp, extra)
+	body, err := apiopenai.EncodeCompletion(req, reqID, res.Final.Model.UpstreamID, res.Resp, extra)
 	if err != nil {
 		writeError(w, 500, err.Error(), "server_error")
 		return
@@ -536,7 +547,7 @@ func (s *Server) serveCached(w http.ResponseWriter, req *canon.Request, dec *rou
 		h.Set("Content-Type", "text/event-stream")
 		h.Set("Cache-Control", "no-cache")
 		w.WriteHeader(http.StatusOK)
-		sw := apiopenai.NewStreamWriter(w, "chatcmpl-"+reqID, model, req.StreamUsage)
+		sw := apiopenai.NewWriter(w, req, reqID, model)
 		for _, ev := range ent.Resp.Events() {
 			if err := sw.Event(ev); err != nil {
 				res.Err = &provider.Error{Kind: provider.KindCanceled, Message: err.Error(), Err: provider.ErrClientGone}
@@ -552,7 +563,7 @@ func (s *Server) serveCached(w http.ResponseWriter, req *canon.Request, dec *rou
 	if req.Router.Explain {
 		extra = map[string]any{"modelrouter": explain(dec, &res)}
 	}
-	body, err := apiopenai.Encode("chatcmpl-"+reqID, model, ent.Resp, extra)
+	body, err := apiopenai.EncodeCompletion(req, reqID, model, ent.Resp, extra)
 	if err != nil {
 		res.Err = provider.AsError(err, "", ent.ModelID)
 		s.writeUpstreamError(w, res.Err)
@@ -572,7 +583,7 @@ type streamSink struct {
 	req   *canon.Request
 	dec   *router.Decision
 	reqID string
-	sw    *apiopenai.StreamWriter
+	sw    apiopenai.EventWriter
 }
 
 func (k *streamSink) Commit(c *optimize.Candidate, attempts int) error {
@@ -582,7 +593,7 @@ func (k *streamSink) Commit(c *optimize.Candidate, attempts int) error {
 	h.Set("Cache-Control", "no-cache")
 	h.Set("X-Accel-Buffering", "no")
 	k.w.WriteHeader(http.StatusOK)
-	k.sw = apiopenai.NewStreamWriter(k.w, "chatcmpl-"+k.reqID, c.Model.UpstreamID, k.req.StreamUsage)
+	k.sw = apiopenai.NewWriter(k.w, k.req, k.reqID, c.Model.UpstreamID)
 	return nil
 }
 
@@ -764,7 +775,7 @@ func (s *Server) handleRoute(w http.ResponseWriter, r *http.Request) {
 		delete(fields, "prompt")
 		body, _ = json.Marshal(fields)
 	}
-	req, err := apiopenai.Decode(bytes.NewReader(body))
+	req, err := apiopenai.DecodePreview(bytes.NewReader(body))
 	if err != nil {
 		writeError(w, 400, err.Error(), "invalid_request_error")
 		return
@@ -809,7 +820,7 @@ func (s *Server) handleFeedback(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "provide score in [0,1] or rating good|bad", "invalid_request_error")
 		return
 	}
-	if err := s.learner.Feedback(client(r)+strings.TrimPrefix(fb.RequestID, "chatcmpl-"), score); err != nil {
+	if err := s.learner.Feedback(client(r)+strings.TrimPrefix(strings.TrimPrefix(fb.RequestID, "chatcmpl-"), "resp_"), score); err != nil {
 		code := 400
 		if errors.Is(err, learn.ErrUnknownRequest) {
 			code = 404
@@ -892,7 +903,7 @@ func (s *Server) handleState(w http.ResponseWriter, _ *http.Request) {
 func (s *Server) handleRoot(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, 200, map[string]any{
 		"name": "modelrouter", "version": Version,
-		"endpoints": []string{"POST /v1/chat/completions", "POST /v1/route", "POST /v1/feedback", "GET /v1/models", "GET /healthz", "GET /readyz", "GET /metrics", "GET /admin/state"},
+		"endpoints": []string{"POST /v1/chat/completions", "POST /v1/responses", "POST /v1/route", "POST /v1/feedback", "GET /v1/models", "GET /healthz", "GET /readyz", "GET /metrics", "GET /admin/state"},
 	})
 }
 

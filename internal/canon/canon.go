@@ -31,6 +31,7 @@ const (
 // Request is one chat generation request in canonical form.
 type Request struct {
 	outputSchema *jsonschema.Schema
+	Responses    bool `json:"-"` // client wire protocol, independent of upstream
 	// Client partitions in-process caches and feedback. Set only by gateway auth.
 	Client   string    `json:"-"`
 	Model    string    `json:"model"`

@@ -149,7 +149,7 @@ Any provider model id (e.g. claude-sonnet-5-5, gpt-6.2-sol) is routed directly.`
 			return nil
 		},
 	}
-	route.Flags().StringVar(&requestPath, "request", "", "preview a full Chat Completions JSON file (- for stdin)")
+	route.Flags().StringVar(&requestPath, "request", "", "preview a full Chat Completions or Responses JSON file (- for stdin)")
 	route.Flags().StringVar(&routeModel, "model", "auto", "requested model (auto, auto:quality, sol, claude-opus-5-5, …)")
 	route.Flags().StringVar(&routeMode, "mode", "", "cost|balance|quality|fast")
 	route.Flags().BoolVar(&configuredOnly, "configured", false, "only consider providers with credentials")
@@ -332,14 +332,14 @@ func previewRequest(args []string, path string, stdin io.Reader) (*canon.Request
 			return nil, errors.New("provide either --request or a prompt")
 		}
 		if path == "-" {
-			return apiopenai.Decode(stdin)
+			return apiopenai.DecodePreview(stdin)
 		}
 		f, err := os.Open(path)
 		if err != nil {
 			return nil, err
 		}
 		defer f.Close()
-		return apiopenai.Decode(f)
+		return apiopenai.DecodePreview(f)
 	}
 	prompt := strings.Join(args, " ")
 	if prompt == "" {

@@ -34,3 +34,11 @@ jobs:
         env:
           MODELROUTER_EMBEDDER_DIR: ${{ runner.temp }}/modelrouter-embedder
         run: ./scripts/verify.sh
+      - name: Check OpenAI SDK against a local provider
+        env:
+          MODELROUTER_EMBEDDER_DIR: ${{ runner.temp }}/modelrouter-embedder
+        run: |
+          python3 -m venv "$RUNNER_TEMP/sdk"
+          "$RUNNER_TEMP/sdk/bin/pip" install openai==3.68.0
+          go build -o "$RUNNER_TEMP/modelrouter" .
+          "$RUNNER_TEMP/sdk/bin/python" scripts/sdk_smoke.py "$RUNNER_TEMP/modelrouter"
