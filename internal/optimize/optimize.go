@@ -288,7 +288,7 @@ func Optimize(cat *catalog.Catalog, in Input, env Env) (*Plan, error) {
 }
 
 // choose: among arms meeting the floor maximize utility; if none meet it,
-// take the cheapest arm within 0.02 of the best achievable P.
+// maximize utility within 0.02 of the best achievable P.
 func choose(pool []*Candidate, floor float64, env Env) (*Candidate, float64) {
 	var feasible []*Candidate
 	for _, c := range pool {
@@ -320,7 +320,7 @@ func choose(pool []*Candidate, floor float64, env Env) (*Candidate, float64) {
 	}
 	var best *Candidate
 	for _, c := range pool {
-		if c.P >= maxP-0.02 && (best == nil || c.CostUSD < best.CostUSD) {
+		if c.P >= maxP-0.02 && (best == nil || c.Utility > best.Utility) {
 			best = c
 		}
 	}

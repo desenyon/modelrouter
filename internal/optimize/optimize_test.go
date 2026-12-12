@@ -342,3 +342,13 @@ func TestMeasuredLatencyAndLiveOverride(t *testing.T) {
 		t.Fatal("live speed ignored")
 	}
 }
+
+func TestUnreachableDefaultKeepsObjective(t *testing.T) {
+	cheap := &Candidate{P: .50, CostUSD: .0001, Utility: .02}
+	fast := &Candidate{P: .49, CostUSD: .0002, Utility: .03}
+	outside := &Candidate{P: .47, CostUSD: .0003, Utility: .04}
+	got, prob := choose([]*Candidate{cheap, fast, outside}, .8, Env{})
+	if got != fast || prob != 1 || got.MeetsFloor {
+		t.Fatalf("unexpected choice %+v", got)
+	}
+}

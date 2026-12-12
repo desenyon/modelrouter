@@ -2,8 +2,9 @@
 # requires-python = ">=3.10"
 # dependencies = ["duckdb==2.0.1"]
 # ///
-"""Prepare xRouteBench's generic train/test split for offline replay."""
+"""Prepare a pinned xRouteBench train/test split for offline replay."""
 
+import argparse
 import hashlib
 import json
 from pathlib import Path
@@ -20,9 +21,26 @@ FILES = {
 }
 
 
-def source(name):
-    remote, digest = FILES[name]
-    path = DEST / f"{name}.parquet"
+MEMORY = {
+    "memory_locomo": {
+        "train": "f616c81de94e61a97d1d7e6aea46685f89636123cc167dfbe7fadaa46555fdbb",
+        "test": "3a37b0b5b60053c4cdb315a747916a19de1f472c1f6089f5aa59c83832dbd3aa",
+    },
+    "memory_longmemeval": {
+        "train": "02e45e3c6629ce57673a783d686f5ddb08e6cd16ee7e7d120007c4c753b17ea9",
+        "test": "13225326567880a23d9c5fbcb62ee42e30d5628a3adbd6d812d17fe82d3d96cc",
+    },
+}
+
+
+def source(name, scenario="generic"):
+    folder = DEST
+    if scenario == "generic":
+        remote, digest = FILES[name]
+    else:
+        folder = DEST / scenario
+        remote, digest = f"{scenario}/{name}", MEMORY[scenario][name]
+    path = folder / f"{name}.parquet"
     if not path.exists():
         with urllib.request.urlopen(f"{BASE}/{remote}.parquet", timeout=120) as resp:
             data = resp.read()
@@ -35,18 +53,22 @@ def source(name):
 
 
 def main():
-    DEST.mkdir(parents=True, exist_ok=True)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--scenario", choices=["generic", *MEMORY], default="generic")
+    scenario = parser.parse_args().scenario
+    folder = DEST if scenario == "generic" else DEST / scenario
+    folder.mkdir(parents=True, exist_ok=True)
     prices = {m: (i, o) for m, i, o in source("prices").project(
         "model_name, input_price_per_1m, output_price_per_1m").fetchall()}
     models = [{"id": f"xroute/{m}", "provider": "xroute", "upstream_id": m, "tier": "terra",
                "context": 128000, "price": {"input": i, "output": o}}
               for m, (i, o) in sorted(prices.items())]
     config = {"models": models, "learning": {"disabled": True}}
-    (DEST / "catalog.yaml").write_text(json.dumps(config, indent=2) + "\n")
+    (folder / "catalog.yaml").write_text(json.dumps(config, indent=2) + "\n")
     seen = set()
     # Reserve test prompts first. Never train on a normalized copy of a test prompt.
     for split in ("test", "train"):
-        rows = source(split).project(
+        rows = source(split, scenario).project(
             "embedding_id, task_name, query, model_name, performance, input_tokens, output_tokens, response_time"
         ).order("embedding_id, model_name").fetchall()
         matrix = {}
@@ -58,7 +80,7 @@ def main():
                 "latency_ms": seconds * 1000,
             })
         count = 0
-        with (DEST / f"{split}.jsonl").open("w") as f:
+        with (folder / f"{split}.jsonl").open("w") as f:
             for (_, task, prompt), results in matrix.items():
                 key = " ".join(prompt.lower().split())
                 if key in seen:

@@ -22,7 +22,7 @@ Chat or Responses → request features + local Model2Vec embedding
                Primary + budgeted fallbacks → stream
 ```
 
-The default catalog enables 15 models and 67 model/effort combinations. The gateway filters candidates by capabilities, credentials, health and your request limits. It prefers candidates that meet the mode's quality target, then maximizes `value × quality − λ × cost − latency price × seconds − switching penalty`. An explicit positive `min_quality` is mandatory. Decisions require no remote inference once the embedder is available.
+The default catalog enables 15 models and 67 model/effort combinations. The gateway filters candidates by capabilities, credentials, health and your request limits. It prefers candidates that meet the mode's quality target, then maximizes `value × quality − λ × cost − latency price × seconds − switching penalty`. If no candidate reaches the default target, the same objective ranks models within 0.02 of the best predicted score. An explicit positive `min_quality` always binds. Decisions require no remote inference once the embedder is available.
 
 **Upgrading from v3?** Review the [migration notes](#migration) for the loopback default, model changes and stricter controls.
 
@@ -245,7 +245,7 @@ The built-in exemplar bank is the starting point; the router then learns from us
 
 ## Evaluate your router
 
-`modelrouter replay` scores the router, every fixed model, the policy using training means and the best fixed mixture at the same average spend. The [replay guide](docs/replay.md) covers confidence intervals, latency, and reproducible results. Balance mode beat the cost-matched baseline by 1.07 percentage points on the 3,729-prompt xRouteBench development split. On AutoBench, gains varied by fold. Use `--require-gain` on your own separate test set to require a positive lower bound.
+`modelrouter replay` scores the router, every fixed model, the policy using training means and the best fixed mixture at the same average spend. The [replay guide](docs/replay.md) covers confidence intervals, latency, and reproducible results. Balance mode beat the cost-matched baseline by 2.00 percentage points on the 3,729-prompt xRouteBench development split. On AutoBench, gains varied by fold. Use `--require-gain` on your own separate test set to require a positive lower bound.
 
 ```sh
 modelrouter replay --train train.jsonl --test test.jsonl --mode balance

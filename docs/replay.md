@@ -108,11 +108,30 @@ The source contains 18 historical models and 13 task types. Normalized duplicate
 
 | Mode | Mean score | USD per 1,000 | Mean time | p95 time | Score delta vs matched spend | Paired 95% interval |
 |---|---:|---:|---:|---:|---:|---:|
-| Cost | 0.7695 | 0.1647 | 3.033 s | 7.705 s | +0.0082 | [−0.0028, +0.0180] |
-| Balance | 0.7845 | 0.2481 | 3.243 s | 7.705 s | +0.0107 | [+0.0013, +0.0202] |
-| Quality | 0.7853 | 0.2495 | 3.445 s | 8.049 s | +0.0113 | [+0.0019, +0.0211] |
-| Fast | 0.7360 | 0.1884 | 2.017 s | 6.231 s | −0.0289 | [−0.0415, −0.0163] |
+| Cost | 0.7708 | 0.1655 | 3.023 s | 7.695 s | +0.0093 | [−0.0016, +0.0189] |
+| Balance | 0.7987 | 0.2805 | 3.041 s | 7.204 s | +0.0200 | [+0.0106, +0.0289] |
+| Quality | 0.7996 | 0.3010 | 3.407 s | 7.828 s | +0.0178 | [+0.0084, +0.0270] |
+| Fast | 0.7443 | 0.2138 | 1.843 s | 5.768 s | −0.0244 | [−0.0358, −0.0122] |
 
-All 500 draws were feasible in every mode. Fast mode reduced average time from the matched mixture's 3.478 s to 2.017 s at a 2.89 percentage point score loss. For comparison, the v4.0 estimator without group or timing data scored 0.7806 in balance mode at $0.2849 per thousand on the same prompts. The v4.1 balance result reduces that estimated spend by 12.9%.
+All 500 draws were feasible in every mode. Fast mode reduced average time from the matched mixture's 3.388 s to 1.843 s at a 2.44 percentage point score loss. For comparison, the v4.0 estimator without group or timing data scored 0.7806 in balance mode at $0.2849 per thousand on the same prompts. The v4.1 balance result raises score by 1.81 points on a 100-point scale and reduces that estimated spend by 1.5%. The global training-means policy reached 0.8054 at $0.4577 per thousand.
 
-These are development measurements. Although fitting uses training rows only, we examined the test results while iterating on the estimator. The intervals omit that model-selection uncertainty. They do not establish a general advantage on unseen workloads or the current provider catalog.
+### Memory scenarios
+
+Two additional xRouteBench splits test whether routing still works when all models often score below the default target. Each scenario gets its own fit. As in the generic scenario, the router sees the provided query text. It does no memory retrieval of its own.
+
+```sh
+for scenario in memory_locomo memory_longmemeval; do
+  uv run scripts/xroute.py --scenario "$scenario"
+  dir=".cache/xroute/$scenario"
+  ./modelrouter replay -c "$dir/catalog.yaml" --train "$dir/train.jsonl" --test "$dir/test.jsonl"
+done
+```
+
+| Scenario | Train / test | Balance score | Mean time | Score delta vs matched spend | Paired 95% interval |
+|---|---:|---:|---:|---:|---:|
+| LoCoMo | 885 / 314 | 0.2738 | 0.685 s | −0.0058 | [−0.0350, +0.0097] |
+| LongMemEval | 277 / 101 | 0.4070 | 1.053 s | −0.0111 | [−0.0685, +0.0219] |
+
+Neither memory split shows a reliable score advantage. A price-only tie break below the default quality target previously gave every mode the same answer on both splits. Keeping the objective active within 0.02 of the top prediction shortened average balance latency from 2.267 s and 2.512 s respectively, at higher cost and lower scores. Explicit quality constraints still reject infeasible requests.
+
+These are development measurements. Although fitting uses training rows only, we examined test results while iterating on the estimator and policy. The intervals omit model-selection uncertainty and can be optimistic on related questions. They do not establish a general advantage on unseen workloads or the current provider catalog.
