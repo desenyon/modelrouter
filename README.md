@@ -69,7 +69,7 @@ response = client.chat.completions.create(
 print(response.choices[0].message.content)
 ```
 
-`local` is only a placeholder when gateway authentication is disabled. Set `MODELROUTER_API_KEY` (or `api_keys` in YAML) and use that key in clients when enabling authentication. **The default listen address is `:8787` and the default key list is empty**; set the loopback address as above for local use. Provider credentials stay on the gateway. Deployments exposed to other machines should use a TLS reverse proxy and configure client/admin authentication.
+`local` is only a placeholder when gateway authentication is disabled. Set `MODELROUTER_API_KEY` (or `api_keys` in YAML) and use that key in clients when enabling authentication. **The gateway defaults to `127.0.0.1:8787` with an empty key list.** Set `MODELROUTER_LISTEN=:8787` explicitly for a container that needs to accept external traffic. Provider credentials stay on the gateway. Deployments exposed to other machines should use a TLS reverse proxy and configure client/admin authentication.
 
 To build the checked-out source:
 
@@ -262,7 +262,7 @@ curl localhost:8787/v1/feedback -H 'Content-Type: application/json' \
   -d '{"request_id":"REPLACE_WITH_REQUEST_ID","rating":"good"}'
 ```
 
-The feedback API accepts `rating: good|bad` or `score` in [0,1]. It returns 409 when learning is disabled and 404 for unknown/expired IDs. Cached answers receive distinct feedback IDs as well.
+The feedback API accepts `rating: good|bad` or `score` in [0,1]. It returns 409 when learning is disabled and 404 for unknown/expired IDs. Cached answers receive distinct feedback IDs as well. Repeating the same score is idempotent. A conflicting second explicit rating returns 409. Explicit feedback prevents later implicit labels, though it does not undo a prior implicit update. Client keys partition feedback IDs, cache entries, in-flight sharing, conversation fingerprints and affinity. Model learning, budget and provider health remain shared across the gateway.
 
 ## CLI
 

@@ -1,7 +1,7 @@
 # modelrouter configuration. Every field is optional; values shown are defaults
 # unless marked "example". ${VARS} are expanded from the environment.
 
-listen: ":8787"
+listen: "127.0.0.1:8787"
 
 # Client keys for the gateway itself (Bearer / X-API-Key). Empty = open.
 api_keys: []

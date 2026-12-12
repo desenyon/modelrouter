@@ -160,10 +160,14 @@ func (r *Router) Route(req *canon.Request) (*Decision, error) {
 	}
 	dec := &Decision{Pin: pin, Mode: mode}
 	dec.SessionKey = session.Key(req)
-	if st, ok := r.Sessions.Get(dec.SessionKey); ok {
+	dec.Full, dec.Prev = session.Fingerprints(req)
+	if st, ok := r.Sessions.Get(dec.SessionKey); ok && (req.Router.SessionID != "" || dec.Prev != "") {
+		// A session id can survive a history reset. Only discount a known prefix.
+		if st.Fingerprint != dec.Prev && st.Fingerprint != dec.Full {
+			st.InputTokens = 0
+		}
 		dec.Session = &st
 	}
-	dec.Full, dec.Prev = session.Fingerprints(req)
 
 	feat := features.Extract(req)
 	pred, vec, lex := r.Predictor.Predict(req, feat)
@@ -214,7 +218,7 @@ func (r *Router) Commit(dec *Decision, c *optimize.Candidate, inputTokens int) {
 	}
 	r.Sessions.Put(dec.SessionKey, session.State{
 		ModelID: c.ModelID, Provider: c.Model.Provider, TierRank: c.Model.Tier.Rank(),
-		InputTokens: inputTokens, At: time.Now(), Turns: turns,
+		Fingerprint: dec.Full, InputTokens: inputTokens, At: time.Now(), Turns: turns,
 	})
 }
 

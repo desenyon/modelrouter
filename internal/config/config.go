@@ -133,17 +133,16 @@ type TelemetryConfig struct {
 
 // Default returns the default configuration.
 func Default() Config {
-	t := true
 	return Config{
-		Listen: ":8787",
-		Router: RouterConfig{DefaultMode: "balance", SwitchPenalty: 0.0005, ShowHeaders: &t},
+		Listen: "127.0.0.1:8787",
+		Router: RouterConfig{DefaultMode: "balance", SwitchPenalty: 0.0005, ShowHeaders: new(true)},
 		Dispatch: DispatchConfig{
 			MaxAttempts: 3, RetryRatio: 0.2, ConnectTimeout: 10 * time.Second,
 			FirstTokenTimeout: 30 * time.Second, IdleTimeout: 120 * time.Second, TotalTimeout: 20 * time.Minute,
-			HedgeMinDelay: 2 * time.Second, QualityRetry: &t,
+			HedgeMinDelay: 2 * time.Second, QualityRetry: new(true),
 		},
-		Cache:     CacheConfig{Enabled: &t, MaxBytes: 64 << 20, TTL: 10 * time.Minute},
-		Embedder:  EmbedderConfig{AutoDownload: &t},
+		Cache:     CacheConfig{Enabled: new(true), MaxBytes: 64 << 20, TTL: 10 * time.Minute},
+		Embedder:  EmbedderConfig{AutoDownload: new(true)},
 		Learning:  LearningConfig{LearningRate: 0.004, FlushInterval: 30 * time.Second},
 		Telemetry: TelemetryConfig{Sample: 1},
 	}
@@ -181,7 +180,10 @@ func applyEnv(c *Config) {
 	}
 	set(&c.Listen, "MODELROUTER_LISTEN")
 	if v := os.Getenv("MODELROUTER_API_KEYS"); v != "" {
-		c.APIKeys = splitList(v)
+		c.APIKeys = strings.Split(v, ",")
+		for i := range c.APIKeys {
+			c.APIKeys[i] = strings.TrimSpace(c.APIKeys[i])
+		}
 	} else if v := os.Getenv("MODELROUTER_API_KEY"); v != "" {
 		c.APIKeys = []string{v}
 	}
@@ -207,18 +209,13 @@ func applyEnv(c *Config) {
 	}
 }
 
-func splitList(s string) []string {
-	var out []string
-	for _, p := range strings.Split(s, ",") {
-		if p = strings.TrimSpace(p); p != "" {
-			out = append(out, p)
-		}
-	}
-	return out
-}
-
 // Validate checks settings.
 func (c Config) Validate() error {
+	for _, k := range c.APIKeys {
+		if strings.TrimSpace(k) == "" {
+			return fmt.Errorf("api_keys: blank key (check environment variables)")
+		}
+	}
 	if c.Listen == "" {
 		return fmt.Errorf("listen address is required")
 	}

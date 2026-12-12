@@ -267,6 +267,13 @@ func (s *Server) Close() {
 	}
 }
 
+type clientKey struct{}
+
+func client(r *http.Request) string {
+	id, _ := r.Context().Value(clientKey{}).(string)
+	return id
+}
+
 func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if len(s.cfg.APIKeys) == 0 {
@@ -274,9 +281,10 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		tok := bearer(r)
-		for _, k := range s.cfg.APIKeys {
-			if subtle.ConstantTimeCompare([]byte(tok), []byte(k)) == 1 {
-				next(w, r)
+		for i, k := range s.cfg.APIKeys {
+			if tok != "" && subtle.ConstantTimeCompare([]byte(tok), []byte(k)) == 1 {
+				// Stable during this process. No credential or credential hash leaves auth.
+				next(w, r.WithContext(context.WithValue(r.Context(), clientKey{}, strconv.Itoa(i)+"/")))
 				return
 			}
 		}
@@ -310,6 +318,7 @@ func bearer(r *http.Request) string {
 
 // applyHeaders lets clients set routing options via headers.
 func applyHeaders(r *http.Request, req *canon.Request) error {
+	req.Client = client(r)
 	h := r.Header
 	if v := h.Get("X-Modelrouter-Mode"); v != "" {
 		req.Router.Mode = v
@@ -389,7 +398,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	// Response cache (deterministic requests only).
 	var ckey string
 	if s.cache != nil && cache.Cacheable(req) {
-		ckey = cache.Key(req, strings.ToLower(req.Model)+"|"+string(dec.Mode))
+		ckey = cache.Key(req, req.Client+strings.ToLower(req.Model)+"|"+string(dec.Mode))
 		if ent, ok := s.cache.Get(ckey); ok {
 			s.m.cache.Inc("hit")
 			res = s.serveCached(w, req, dec, reqID, ent, "hit")
@@ -459,7 +468,9 @@ func (s *Server) respond(w http.ResponseWriter, req *canon.Request, dec *router.
 		return
 	}
 	s.setHeaders(w.Header(), dec, res.Final, reqID, len(res.Attempts), "MISS")
-	w.Header().Set("X-Modelrouter-Cost", strconv.FormatFloat(res.CostUSD, 'f', 6, 64))
+	if s.cfg.ShowHeaders() {
+		w.Header().Set("X-Modelrouter-Cost", strconv.FormatFloat(res.CostUSD, 'f', 6, 64))
+	}
 	var extra map[string]any
 	if req.Router.Explain {
 		extra = map[string]any{"modelrouter": explain(dec, &res)}
@@ -640,7 +651,7 @@ func (s *Server) after(req *canon.Request, dec *router.Decision, reqID string, r
 			if res.Cache != "" {
 				full, prev = "", ""
 			}
-			s.learner.Remember(&learn.Decision{ID: reqID, Vec: dec.Vec, Lex: dec.Lex, Axes: dec.Plan.Prediction.Axes,
+			s.learner.Remember(&learn.Decision{ID: req.Client + reqID, Vec: dec.Vec, Lex: dec.Lex, Axes: dec.Plan.Prediction.Axes,
 				Difficulty: dec.Plan.Prediction.Difficulty, ModelID: f.ModelID, Effort: f.Effort,
 				OutTokens: max(u.OutputTokens-u.ReasoningTokens, 1), At: time.Now()}, full, prev)
 		}
@@ -653,7 +664,7 @@ func (s *Server) after(req *canon.Request, dec *router.Decision, reqID string, r
 			if res.Final != nil && model == res.Final.ModelID && res.Err == nil && len(res.Attempts) == 1 {
 				continue
 			}
-			id := reqID + ":" + model
+			id := req.Client + reqID + ":" + model
 			c := findCandidate(dec.Plan, model)
 			if c == nil {
 				continue
@@ -768,10 +779,12 @@ func (s *Server) handleFeedback(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "provide score in [0,1] or rating good|bad", "invalid_request_error")
 		return
 	}
-	if err := s.learner.Feedback(strings.TrimPrefix(fb.RequestID, "chatcmpl-"), score); err != nil {
+	if err := s.learner.Feedback(client(r)+strings.TrimPrefix(fb.RequestID, "chatcmpl-"), score); err != nil {
 		code := 400
 		if errors.Is(err, learn.ErrUnknownRequest) {
 			code = 404
+		} else if errors.Is(err, learn.ErrConflict) {
+			code = 409
 		}
 		writeError(w, code, err.Error(), "invalid_request_error")
 		return

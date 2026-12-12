@@ -273,3 +273,38 @@ func TestOfflineCacheRequestLoggedOnce(t *testing.T) {
 		t.Fatalf("incorrect cache record: %+v", rec)
 	}
 }
+
+func TestClientIsolationAndIdempotentFeedback(t *testing.T) {
+	s, p := offlineServer(t)
+	s.cfg.APIKeys = []string{"one", "two"}
+	one, two := map[string]string{"X-API-Key": "one"}, map[string]string{"Authorization": "Bearer two"}
+	body := `{"model":"gpt-6-luna","temperature":0,"messages":[{"role":"user","content":"hi"}],"router":{"session_id":"shared"}}`
+	a := request(s, "/v1/chat/completions", body, one)
+	b := request(s, "/v1/chat/completions", body, two)
+	if a.Code != 200 || b.Code != 200 || p.calls.Load() != 2 {
+		t.Fatal("clients shared a completion")
+	}
+	if len(s.learner.Stats().Signals) > 0 {
+		t.Fatal("cross-client regeneration")
+	}
+	fb := `{"request_id":"` + a.Header().Get("X-Modelrouter-Request-Id") + `","score":1}`
+	if w := request(s, "/v1/feedback", fb, two); w.Code != 404 {
+		t.Fatalf("cross-client feedback: %d", w.Code)
+	}
+	var wg sync.WaitGroup
+	for range 12 {
+		wg.Go(func() {
+			if w := request(s, "/v1/feedback", fb, one); w.Code != 200 {
+				t.Errorf("retry status: %d", w.Code)
+			}
+		})
+	}
+	wg.Wait()
+	if w := request(s, "/v1/feedback", strings.Replace(fb, "1}", "0}", 1), one); w.Code != 409 {
+		t.Fatalf("conflicting score: %d", w.Code)
+	}
+	request(s, "/v1/chat/completions", body, map[string]string{"X-API-Key": "one", "Cache-Control": "no-cache"})
+	if n := s.learner.Stats().Observed["openai/gpt-6-luna"]; n != 1 {
+		t.Fatalf("got %d labels for one response", n)
+	}
+}

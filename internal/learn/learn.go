@@ -29,16 +29,18 @@ import (
 
 // Decision is what the learner remembers about a routed request.
 type Decision struct {
-	ID         string
-	Vec        []float32
-	Lex        predict.Lex
-	Axes       catalog.Vec
-	Difficulty float64
-	ModelID    string
-	Effort     string
-	OutTokens  int
-	At         time.Time
-	labeled    atomic.Bool
+	ID                 string
+	Vec                []float32
+	Lex                predict.Lex
+	Axes               catalog.Vec
+	Difficulty         float64
+	ModelID            string
+	Effort             string
+	OutTokens          int
+	At                 time.Time
+	mu                 sync.Mutex
+	implicit, explicit bool
+	score              float64
 }
 
 // Signal sources and their default weights.
@@ -141,6 +143,9 @@ func (l *Learner) Remember(d *Decision, full, prev string) []string {
 // ErrUnknownRequest is returned for feedback on unknown/expired ids.
 var ErrUnknownRequest = errors.New("unknown or expired request id")
 
+// ErrConflict indicates that a different explicit rating was already recorded.
+var ErrConflict = errors.New("request already has a different rating")
+
 // Feedback applies explicit feedback: score in [0,1] (1 = good).
 func (l *Learner) Feedback(id string, score float64) error {
 	if score < 0 || score > 1 || math.IsNaN(score) {
@@ -150,7 +155,15 @@ func (l *Learner) Feedback(id string, score float64) error {
 	if !ok {
 		return ErrUnknownRequest
 	}
-	d.labeled.Store(false) // explicit feedback overrides implicit labels
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.explicit {
+		if d.score != score {
+			return ErrConflict
+		}
+		return nil
+	}
+	d.explicit, d.score = true, score
 	l.apply(d, score, SignalFeedback)
 	return nil
 }
@@ -165,15 +178,18 @@ func (l *Learner) applyID(id string, y float64, signal string) bool {
 	if !ok {
 		return false
 	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.explicit || d.implicit {
+		return false
+	}
+	d.implicit = true
 	return l.apply(d, y, signal)
 }
 
 // apply performs one IRT gradient step and queues a learned exemplar.
 // Each decision is labeled at most once by implicit signals.
 func (l *Learner) apply(d *Decision, y float64, signal string) bool {
-	if signal != SignalFeedback && !d.labeled.CompareAndSwap(false, true) {
-		return false
-	}
 	m, ok := l.cat.Lookup(d.ModelID)
 	if !ok {
 		return false
