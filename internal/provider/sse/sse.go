@@ -4,8 +4,13 @@ package sse
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"io"
 )
+
+const maxEventBytes = 8 << 20
+
+var ErrTooLarge = errors.New("SSE event exceeds 8 MiB")
 
 // Event is one SSE message.
 type Event struct {
@@ -30,13 +35,22 @@ func (r *Reader) Next() (Event, error) {
 	r.data.Reset()
 	r.name = ""
 	have := false
+	size := 0
 	for {
 		line, err := r.br.ReadSlice('\n')
+		size += len(line)
+		if size > maxEventBytes {
+			return Event{}, ErrTooLarge
+		}
 		if err == bufio.ErrBufferFull {
 			// Very long line: accumulate the remainder.
 			buf := append([]byte(nil), line...)
 			for err == bufio.ErrBufferFull {
 				line, err = r.br.ReadSlice('\n')
+				size += len(line)
+				if size > maxEventBytes {
+					return Event{}, ErrTooLarge
+				}
 				buf = append(buf, line...)
 			}
 			line = buf
@@ -49,6 +63,10 @@ func (r *Reader) Next() (Event, error) {
 		}
 		line = bytes.TrimRight(line, "\r\n")
 		if len(line) == 0 {
+			size = 0
+			if !have {
+				r.name = ""
+			}
 			if have {
 				return Event{Name: r.name, Data: r.data.Bytes()}, nil
 			}
@@ -70,7 +88,6 @@ func (r *Reader) Next() (Event, error) {
 		switch string(field) {
 		case "event":
 			r.name = string(value)
-			have = true
 		case "data":
 			if r.data.Len() > 0 {
 				r.data.WriteByte('\n')

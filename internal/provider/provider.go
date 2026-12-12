@@ -312,3 +312,8 @@ func DataURL(u string) (mediaType, data string, ok bool) {
 	}
 	return strings.TrimSuffix(meta, ";base64"), data, true
 }
+
+// StreamError prevents partial upstream payloads from becoming cached answers.
+func StreamError(name, model, message string) *Error {
+	return &Error{Kind: KindTransport, Provider: name, Model: model, Message: message}
+}

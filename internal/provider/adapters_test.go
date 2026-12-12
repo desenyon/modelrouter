@@ -443,3 +443,36 @@ func TestGeminiEffortRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func TestBrokenStreams(t *testing.T) {
+	for _, tc := range []struct {
+		name, data string
+		gem        bool
+	}{
+		{"truncatedGemini", `{"candidates":[{"content":{"parts":[{"text":"Hi"}]}}]}`, true},
+		{"malformedGemini", "{bad", true},
+		{"truncatedCompat", `{"choices":[{"delta":{"content":"Hi"}}]}` + "\n\ndata: [DONE]", false},
+		{"negativeIndex", `{"choices":[{"delta":{"tool_calls":[{"index":-1}]},"finish_reason":"stop"}]}`, false},
+		{"malformedCompat", "{bad", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := server(t, 200, nil, "data: "+tc.data+"\n\n", nil)
+			defer srv.Close()
+			var p provider.Provider = compat.New("local", srv.URL, "", nil, srv.Client())
+			if tc.gem {
+				p = gemini.New(srv.URL, "key", srv.Client())
+			}
+			st, err := p.Open(t.Context(), &provider.Call{Req: toolReq(), Model: model("gemini-3.8-flash"), UpstreamID: "test", MaxTokens: 20})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+			for err == nil {
+				_, err = st.Next()
+			}
+			if e, ok := err.(*provider.Error); !ok || e.Kind != provider.KindTransport {
+				t.Fatalf("expected transport error, got %v", err)
+			}
+		})
+	}
+}

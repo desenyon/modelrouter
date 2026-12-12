@@ -427,7 +427,7 @@ type aEvent struct {
 func (s *stream) handle(data []byte) error {
 	var e aEvent
 	if err := json.Unmarshal(data, &e); err != nil {
-		return nil
+		return provider.StreamError("anthropic", s.model, "malformed upstream event")
 	}
 	switch e.Type {
 	case "message_start":

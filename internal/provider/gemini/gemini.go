@@ -302,6 +302,9 @@ func (s *stream) Next() (canon.Event, error) {
 		}
 		e, err := s.r.Next()
 		if err == io.EOF {
+			if s.finish == "" {
+				return canon.Event{}, provider.StreamError("gemini", s.model, "stream ended without finishReason")
+			}
 			s.end()
 			continue
 		}
@@ -350,7 +353,7 @@ type gResp struct {
 func (s *stream) handle(data []byte) error {
 	var g gResp
 	if err := json.Unmarshal(data, &g); err != nil {
-		return nil
+		return provider.StreamError("gemini", s.model, "malformed upstream event")
 	}
 	if g.Error != nil {
 		k := provider.KindServer

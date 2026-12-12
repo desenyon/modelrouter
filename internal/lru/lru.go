@@ -54,6 +54,12 @@ func (c *Cache[K, V]) Get(k K) (V, bool) {
 func (c *Cache[K, V]) Put(k K, v V, cost int64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.maxCost > 0 && cost > c.maxCost {
+		if old := c.m[k]; old != nil {
+			c.remove(old)
+		}
+		return
+	}
 	var exp time.Time
 	if c.ttl > 0 {
 		exp = c.now().Add(c.ttl)

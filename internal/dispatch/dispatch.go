@@ -118,6 +118,27 @@ type live struct {
 
 // Run executes the job.
 func (d *Dispatcher) Run(ctx context.Context, job Job) Result {
+	// For structured responses, validate the assembled output before sending
+	// anything. A retry can still recover the whole answer at this point.
+	if job.Stream && (job.Req.ResponseFormat.WantsJSON() || len(job.Req.Tools) > 0) {
+		job.Stream = false
+		res := d.Run(ctx, job)
+		if res.Err != nil || res.Final == nil {
+			return res
+		}
+		if err := job.Sink.Commit(res.Final, len(res.Attempts)); err != nil {
+			res.Err = provider.Classify(provider.ErrClientGone, "", res.Final.ModelID)
+			return res
+		}
+		res.Committed = true
+		for _, ev := range res.Resp.Events() {
+			if err := job.Sink.Event(ev); err != nil {
+				res.Err = provider.Classify(provider.ErrClientGone, "", res.Final.ModelID)
+				break
+			}
+		}
+		return res
+	}
 	res := Result{Quality: map[string]string{}}
 	arms := append([]*optimize.Candidate{job.Plan.Chosen}, job.Plan.Fallbacks...)
 	d.retry.Deposit()
@@ -200,13 +221,17 @@ func (d *Dispatcher) Run(ctx context.Context, job Job) Result {
 		if sig := Quality(job.Req, &resp); sig != "" {
 			res.Quality[l.cand.ModelID] = sig
 			d.finishAttemptQuality(&res, l, resp, sig)
-			res.Resp, res.Final = resp, l.cand // kept as last resort
+			// Refusals are legitimate client-visible results. Never return
+			// malformed structured data as a successful completion.
+			if sig == "refusal" {
+				res.Resp, res.Final = resp, l.cand
+			}
+			lastErr = &provider.Error{Kind: provider.KindBadOutput, Provider: l.cand.Model.Provider, Model: l.cand.ModelID, Message: sig}
 			if d.cfg.QualityRetry && attempts < d.cfg.MaxAttempts {
 				arms = escalate(arms, i, l.cand, sig)
-				lastErr = &provider.Error{Kind: provider.KindBadOutput, Message: sig}
 				continue
 			}
-			return res
+			break
 		}
 		d.finishAttempt(&res, l, resp, nil)
 		res.Resp, res.Final, res.Err = resp, l.cand, nil
@@ -257,6 +282,14 @@ func (d *Dispatcher) open(ctx context.Context, job Job, cand *optimize.Candidate
 			cancel(nil)
 			return nil, pe
 		}
+		if ev.Kind == canon.EvKeepalive {
+			continue
+		}
+		if len(l.buf) >= 1024 {
+			st.Close()
+			cancel(nil)
+			return nil, &provider.Error{Kind: provider.KindTransport, Provider: cand.Model.Provider, Model: cand.ModelID, Message: "too many preamble events"}
+		}
 		l.buf = append(l.buf, ev)
 		if ev.Visible() {
 			l.ttft = d.now().Sub(l.start)
@@ -273,6 +306,7 @@ func (d *Dispatcher) pump(job Job, l *live, attempts int) (canon.Response, *prov
 		defer l.release()
 	}
 	var asm canon.Assembler
+	size := 0
 	if job.Stream {
 		if err := job.Sink.Commit(l.cand, attempts); err != nil {
 			return asm.Response(), &provider.Error{Kind: provider.KindCanceled, Message: err.Error()}
@@ -281,6 +315,10 @@ func (d *Dispatcher) pump(job Job, l *live, attempts int) (canon.Response, *prov
 	emit := func(ev canon.Event) *provider.Error {
 		if ev.Kind == canon.EvKeepalive {
 			return nil
+		}
+		size += len(ev.Text) + len(ev.ToolName) + len(ev.ToolID)
+		if size > 64<<20 || ev.ToolIndex < 0 || ev.ToolIndex >= 4096 {
+			return &provider.Error{Kind: provider.KindTransport, Provider: l.cand.Model.Provider, Model: l.cand.ModelID, Message: "invalid tool index or oversized completion"}
 		}
 		asm.Add(ev)
 		if job.Stream {
@@ -519,11 +557,12 @@ func Quality(r *canon.Request, resp *canon.Response) string {
 			resp.ToolCalls[i].Arguments = "{}"
 			continue
 		}
-		if !json.Valid([]byte(a)) {
-			return "invalid_tool_args"
-		}
+
 	}
-	if r.ResponseFormat.WantsJSON() && len(resp.ToolCalls) == 0 && resp.FinishReason != canon.FinishLength {
+	if !r.ValidCalls(resp.ToolCalls) {
+		return "invalid_tool_args"
+	}
+	if r.ResponseFormat.WantsJSON() && len(resp.ToolCalls) == 0 {
 		c := strings.TrimSpace(resp.Content)
 		if !json.Valid([]byte(c)) {
 			if fixed := stripFences(c); json.Valid([]byte(fixed)) {
@@ -531,6 +570,9 @@ func Quality(r *canon.Request, resp *canon.Response) string {
 			} else {
 				return "invalid_json"
 			}
+		}
+		if !r.ValidOutput(resp.Content) {
+			return "invalid_json"
 		}
 	}
 	return ""

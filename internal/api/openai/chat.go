@@ -202,6 +202,9 @@ func Decode(r io.Reader) (*canon.Request, error) {
 	if err := req.Validate(); err != nil {
 		return nil, err
 	}
+	if err := req.Prepare(); err != nil {
+		return nil, err
+	}
 	return req, nil
 }
 

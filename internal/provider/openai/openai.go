@@ -297,7 +297,7 @@ func (s *stream) handle(data []byte) error {
 	}
 	var e evt
 	if err := json.Unmarshal(data, &e); err != nil {
-		return nil // tolerate unknown payloads
+		return provider.StreamError(s.a.name, s.model, "malformed upstream event")
 	}
 	switch e.Type {
 	case "response.created":

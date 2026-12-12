@@ -316,3 +316,29 @@ func TestHedgeLoserReleasesHalfOpenProbe(t *testing.T) {
 	}
 	t.Fatal("canceled half-open hedge kept probe forever")
 }
+
+func TestStructuredCommitAfterValidation(t *testing.T) {
+	a := &fakeProv{name: "a", scripts: map[string]*script{"m1": {text: []string{"{}"}}}}
+	b := &fakeProv{name: "b", scripts: map[string]*script{"m2": {text: []string{`{"ok":true}`}}}}
+	r := req()
+	r.ResponseFormat = &canon.ResponseFormat{Type: canon.FormatJSONSchema, Schema: []byte(`{"required":["ok"]}`)}
+	if err := r.Prepare(); err != nil {
+		t.Fatal(err)
+	}
+	for _, retry := range []bool{false, true} {
+		d, _ := newD(a, b)
+		p := plan(model("m1", "a"))
+		if retry {
+			p = plan(model("m1", "a"), model("m2", "b"))
+		}
+		s := &recSink{}
+		res := d.Run(t.Context(), Job{Req: r, Plan: p, Stream: true, Sink: s})
+		if retry {
+			if res.Err != nil || s.commits != 1 || s.committed != "b/m2" || s.text.String() != `{"ok":true}` {
+				t.Fatalf("bad retry %+v, %q", res, s.text.String())
+			}
+		} else if res.Err == nil || s.commits != 0 || res.Committed {
+			t.Fatalf("invalid output escaped: %+v", res)
+		}
+	}
+}

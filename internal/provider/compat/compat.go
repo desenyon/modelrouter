@@ -238,6 +238,9 @@ func (s *stream) Next() (canon.Event, error) {
 		}
 		e, err := s.r.Next()
 		if err == io.EOF || (err == nil && bytes.Equal(bytes.TrimSpace(e.Data), []byte("[DONE]"))) {
+			if s.finish == "" {
+				return canon.Event{}, provider.StreamError(s.name, s.model, "stream ended without finish_reason")
+			}
 			s.end()
 			continue
 		}
@@ -246,7 +249,7 @@ func (s *stream) Next() (canon.Event, error) {
 		}
 		var c chunk
 		if json.Unmarshal(e.Data, &c) != nil {
-			continue
+			return canon.Event{}, provider.StreamError(s.name, s.model, "malformed upstream event")
 		}
 		if c.Error != nil {
 			return canon.Event{}, &provider.Error{Provider: s.name, Model: s.model, Kind: provider.KindServer, Message: c.Error.Message}
@@ -263,6 +266,9 @@ func (s *stream) Next() (canon.Event, error) {
 				s.pending = append(s.pending, canon.Event{Kind: canon.EvRefusal, Text: ch.Delta.Refusal})
 			}
 			for _, tc := range ch.Delta.ToolCalls {
+				if tc.Index < 0 || tc.Index >= 4096 {
+					return canon.Event{}, provider.StreamError(s.name, s.model, "invalid tool index")
+				}
 				if !s.seen[tc.Index] {
 					s.seen[tc.Index] = true
 					s.pending = append(s.pending, canon.Event{Kind: canon.EvToolStart, ToolIndex: tc.Index, ToolID: tc.ID, ToolName: tc.Function.Name})

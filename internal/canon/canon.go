@@ -7,6 +7,8 @@ package canon
 import (
 	"encoding/json"
 	"strings"
+
+	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
 // Role values used in Message.Role.
@@ -28,6 +30,7 @@ const (
 
 // Request is one chat generation request in canonical form.
 type Request struct {
+	outputSchema *jsonschema.Schema
 	// Client partitions in-process caches and feedback. Set only by gateway auth.
 	Client   string    `json:"-"`
 	Model    string    `json:"model"`
@@ -114,6 +117,7 @@ func (m Message) Text() string {
 
 // Tool is a client function definition.
 type Tool struct {
+	schema      *jsonschema.Schema
 	Name        string          `json:"name"`
 	Description string          `json:"description,omitempty"`
 	Parameters  json.RawMessage `json:"parameters,omitempty"`
