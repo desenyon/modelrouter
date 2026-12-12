@@ -10,7 +10,7 @@ import (
 )
 
 // Tier is a cross-provider capability band. The vocabulary follows OpenAI's
-// own model naming (gpt-6-luna < gpt-5.6-terra < gpt-6.1-sol < gpt-6-astra);
+// own model naming (gpt-6-luna < gpt-6.1-terra < gpt-6.2-sol < gpt-6.3-astra);
 // models from other providers are slotted into the band they compete in.
 type Tier string
 

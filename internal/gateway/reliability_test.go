@@ -328,7 +328,7 @@ func TestProfileRestrictsAutomaticRoutes(t *testing.T) {
 	cfg := config.Default()
 	cfg.Learning.Disabled = true
 	cfg.Router.OutcomesPath = filepath.Join(t.TempDir(), "outcomes.jsonl")
-	line := `{"prompt":"one","results":[{"model":"openai/gpt-6-astra","effort":"high","score":1,"cost_usd":0.0001},{"model":"openai/gpt-6-luna","effort":"low","score":0.1,"cost_usd":0.0001}]}`
+	line := `{"prompt":"one","results":[{"model":"openai/gpt-6.3-astra","effort":"high","score":1,"cost_usd":0.0001},{"model":"openai/gpt-6-luna","effort":"low","score":0.1,"cost_usd":0.0001}]}`
 	if err := os.WriteFile(cfg.Router.OutcomesPath, []byte(line+"\n"+strings.Replace(line, "one", "two", 1)), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -350,7 +350,7 @@ func TestProfileRestrictsAutomaticRoutes(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
 		t.Fatal(err)
 	}
-	if out.Plan.Chosen.Model != "openai/gpt-6-astra" || out.Plan.Chosen.Effort != "high" || len(out.Plan.Candidates) != 2 {
+	if out.Plan.Chosen.Model != "openai/gpt-6.3-astra" || out.Plan.Chosen.Effort != "high" || len(out.Plan.Candidates) != 2 {
 		t.Fatalf("profile not applied: %+v", out)
 	}
 	w = request(s, "/v1/route", `{"prompt":"hi","router":{"min_quality":0.8,"max_total_cost_usd":0.0001}}`, nil)

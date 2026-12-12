@@ -50,7 +50,7 @@ per-model abilities that are refined online from feedback.
 
 Virtual models: auto, auto:cost, auto:quality, auto:fast,
                 luna, terra, sol, astra (tiers), openai/auto, anthropic/auto, gemini/auto.
-Any provider model id (e.g. claude-sonnet-5-5, gpt-6.1-sol) is routed directly.`,
+Any provider model id (e.g. claude-sonnet-5-5, gpt-6.2-sol) is routed directly.`,
 		SilenceUsage: true,
 	}
 	root.PersistentFlags().StringVarP(&cfgPath, "config", "c", "", "path to config YAML")
@@ -184,7 +184,7 @@ Any provider model id (e.g. claude-sonnet-5-5, gpt-6.1-sol) is routed directly.`
 				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%.2f\t%.2f\t%s\n", m.Tier, m.ID, auto, key, kTok(m.Context), kTok(m.MaxOutput), p.Input, p.Output, strings.Join(m.Efforts, ","))
 			}
 			tw.Flush()
-			fmt.Printf("\ncatalog verified against provider docs on %s; run `modelrouter doctor` to check against live APIs\n", catalog.Snapshot)
+			fmt.Printf("\ncatalog snapshot %s; run `modelrouter doctor` to check against live APIs\n", catalog.Snapshot)
 			return nil
 		},
 	}

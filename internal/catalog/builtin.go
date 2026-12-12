@@ -2,9 +2,9 @@ package catalog
 
 import "time"
 
-// Snapshot is the date the built-in catalog facts (ids, prices, limits,
-// capabilities) were verified against provider documentation.
-const Snapshot = "2026-10-02"
+// Snapshot dates the latest automatic-pool refresh. Legacy pins retain
+// historical settings. See docs/catalog.md for sources and assumptions.
+const Snapshot = "2026-12-12"
 
 // ab builds an ability vector in axis order:
 // reasoning, coding, math, knowledge, creative, instruction, agentic, long_context.
@@ -18,7 +18,8 @@ var (
 	effortsAnthropic   = []string{"low", "medium", "high", "xhigh", "max"}
 	effortsHaiku       = []string{"none", "high"} // budget-token thinking off/on
 	effortsGemini3     = []string{"low", "medium", "high"}
-	effortsGeminiPro   = []string{"low", "high"}
+	effortsGeminiLite  = []string{"minimal", "low", "medium", "high"}
+	effortsGemini4     = []string{"low", "medium", "high", "xhigh"}
 	effortsGemini25    = []string{"none", "low", "medium", "high"}
 )
 
@@ -26,6 +27,7 @@ var (
 // from tier positioning and published benchmarks and are refined online by
 // feedback; prices and limits come from provider docs as of Snapshot.
 func Builtin() []*Model {
+	gemini4Caps := Caps{Audio: true, Tools: true, ForcedToolChoice: true, Vision: true, PDF: true, JSONSchema: true}
 	geminiPromoEnd := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
 	openaiLong := func(p Pricing) Pricing {
 		p.LongThreshold, p.LongInMult, p.LongOutMult = 272_000, 2, 1.5
@@ -34,24 +36,48 @@ func Builtin() []*Model {
 	return []*Model{
 		// ───────────────────────────── OpenAI (Responses API) ─────────────────────────────
 		{
-			ID: "openai/gpt-6-astra", Provider: "openai", UpstreamID: "gpt-6-astra", Display: "GPT-6 Astra",
+			ID: "openai/gpt-6.3-astra", Provider: "openai", UpstreamID: "gpt-6.3-astra", Display: "GPT-6.3 Astra",
 			Tier: Astra, Enabled: true, Context: 1_050_000, MaxInput: 922_000, MaxOutput: 128_000,
+			Price:         openaiLong(Pricing{Input: 8, Output: 40, CachedIn: 0.4, CacheWrite: 10}),
+			Caps:          Caps{Tools: true, ForcedToolChoice: true, Vision: true, ImageURLs: true, PDF: true, JSONSchema: true},
+			ThinkingStyle: ThinkOpenAI, Efforts: effortsOpenAINoOff, DefaultEffort: "medium",
+			Ability: ab(.98, .98, .98, .96, .94, .97, .98, .96), TTFTms: 2500, TPS: 55, Verbosity: 1.1,
+		},
+		{
+			ID: "openai/gpt-6-astra", Provider: "openai", UpstreamID: "gpt-6-astra", Display: "GPT-6 Astra",
+			Tier: Astra, Context: 1_050_000, MaxInput: 922_000, MaxOutput: 128_000,
 			Price:         openaiLong(Pricing{Input: 10, Output: 50, CachedIn: 1, CacheWrite: 12.5}),
 			Caps:          Caps{Tools: true, ForcedToolChoice: true, Vision: true, ImageURLs: true, PDF: true, JSONSchema: true},
 			ThinkingStyle: ThinkOpenAI, Efforts: effortsOpenAINoOff, DefaultEffort: "medium",
 			Ability: ab(.96, .95, .96, .95, .92, .95, .95, .93), TTFTms: 2500, TPS: 55, Verbosity: 1.1,
 		},
 		{
-			ID: "openai/gpt-6.1-sol", Provider: "openai", UpstreamID: "gpt-6.1-sol", Display: "GPT-6.1 Sol",
+			ID: "openai/gpt-6.2-sol", Provider: "openai", UpstreamID: "gpt-6.2-sol", Display: "GPT-6.2 Sol",
 			Tier: Sol, Enabled: true, Context: 1_050_000, MaxInput: 922_000, MaxOutput: 128_000,
+			Price:         openaiLong(Pricing{Input: 2, Output: 10, CachedIn: 0.1, CacheWrite: 2.5}),
+			Caps:          Caps{Tools: true, ForcedToolChoice: true, Vision: true, ImageURLs: true, PDF: true, JSONSchema: true},
+			ThinkingStyle: ThinkOpenAI, Efforts: effortsOpenAINoOff, DefaultEffort: "medium",
+			Ability: ab(.93, .94, .93, .91, .88, .93, .94, .92), TTFTms: 1600, TPS: 75, Verbosity: 1.0,
+		},
+		{
+			ID: "openai/gpt-6.1-sol", Provider: "openai", UpstreamID: "gpt-6.1-sol", Display: "GPT-6.1 Sol",
+			Tier: Sol, Context: 1_050_000, MaxInput: 922_000, MaxOutput: 128_000,
 			Price:         openaiLong(Pricing{Input: 2, Output: 10, CachedIn: 0.1, CacheWrite: 2.5}),
 			Caps:          Caps{Tools: true, ForcedToolChoice: true, Vision: true, ImageURLs: true, PDF: true, JSONSchema: true},
 			ThinkingStyle: ThinkOpenAI, Efforts: effortsOpenAINoOff, DefaultEffort: "medium",
 			Ability: ab(.90, .91, .91, .88, .85, .90, .90, .88), TTFTms: 1600, TPS: 75, Verbosity: 1.0,
 		},
 		{
-			ID: "openai/gpt-5.6-terra", Provider: "openai", UpstreamID: "gpt-5.6-terra", Display: "GPT-5.6 Terra",
+			ID: "openai/gpt-6.1-terra", Provider: "openai", UpstreamID: "gpt-6.1-terra", Display: "GPT-6.1 Terra",
 			Tier: Terra, Enabled: true, Context: 1_050_000, MaxInput: 922_000, MaxOutput: 128_000,
+			Price:         openaiLong(Pricing{Input: 1, Output: 5, CachedIn: 0.05, CacheWrite: 1.25}),
+			Caps:          Caps{Tools: true, ForcedToolChoice: true, Vision: true, ImageURLs: true, PDF: true, JSONSchema: true},
+			ThinkingStyle: ThinkOpenAI, Efforts: effortsOpenAIFull, DefaultEffort: "medium",
+			Ability: ab(.84, .86, .84, .83, .84, .87, .86, .85), TTFTms: 1100, TPS: 90, Verbosity: 1.0,
+		},
+		{
+			ID: "openai/gpt-5.6-terra", Provider: "openai", UpstreamID: "gpt-5.6-terra", Display: "GPT-5.6 Terra",
+			Tier: Terra, Context: 1_050_000, MaxInput: 922_000, MaxOutput: 128_000,
 			Price:         openaiLong(Pricing{Input: 2, Output: 12, CachedIn: 0.2, CacheWrite: 2.5}),
 			Caps:          Caps{Tools: true, ForcedToolChoice: true, Vision: true, ImageURLs: true, PDF: true, JSONSchema: true},
 			ThinkingStyle: ThinkOpenAI, Efforts: effortsOpenAIFull, DefaultEffort: "medium",
@@ -94,9 +120,20 @@ func Builtin() []*Model {
 
 		// ───────────────────────────── Anthropic (Messages API) ─────────────────────────────
 		{
-			ID: "anthropic/claude-fable-5-1", Provider: "anthropic", UpstreamID: "claude-fable-5-1", Display: "Claude Fable 5.1",
+			ID: "anthropic/claude-fable-5-2", Provider: "anthropic", UpstreamID: "claude-fable-5-2", Display: "Claude Fable 5.2",
 			Aliases: []string{"fable"},
 			Tier:    Astra, Enabled: true, Context: 1_000_000, MaxOutput: 128_000,
+			Price: Pricing{Input: 8, Output: 40, CachedIn: 0.20, CacheWrite: 10},
+			// Forced tool_choice and sampling params are rejected (400); thinking always on.
+			Caps:          Caps{Tools: true, Vision: true, ImageURLs: true, PDF: true, JSONSchema: true},
+			ThinkingStyle: ThinkAnthropicAdaptive, Efforts: effortsAnthropic, DefaultEffort: "high",
+			Ability: ab(.98, .98, .97, .96, .96, .97, .98, .96), TTFTms: 3000, TPS: 50, Verbosity: 1.1,
+			Notes: "check provider retention requirements before enabling",
+		},
+		{
+			ID: "anthropic/claude-fable-5-1", Provider: "anthropic", UpstreamID: "claude-fable-5-1", Display: "Claude Fable 5.1",
+
+			Tier: Astra, Context: 1_000_000, MaxOutput: 128_000,
 			Price: Pricing{Input: 10, Output: 50, CachedIn: 0.25, CacheWrite: 12.5},
 			// Forced tool_choice and sampling params are rejected (400); thinking always on.
 			Caps:          Caps{Tools: true, Vision: true, ImageURLs: true, PDF: true, JSONSchema: true},
@@ -117,15 +154,24 @@ func Builtin() []*Model {
 			ID: "anthropic/claude-sonnet-5-5", Provider: "anthropic", UpstreamID: "claude-sonnet-5-5", Display: "Claude Sonnet 5.5",
 			Aliases: []string{"sonnet"},
 			Tier:    Terra, Enabled: true, Context: 1_000_000, MaxOutput: 128_000,
-			Price:         Pricing{Input: 2, Output: 10, CachedIn: 0.20, CacheWrite: 2.5},
+			Price:         Pricing{Input: 2, Output: 10, CachedIn: 0.10, CacheWrite: 2.5},
 			Caps:          Caps{Tools: true, Vision: true, ImageURLs: true, PDF: true, JSONSchema: true},
 			ThinkingStyle: ThinkAnthropicAdaptive, Efforts: effortsAnthropic, DefaultEffort: "high",
 			Ability: ab(.86, .89, .84, .86, .88, .88, .89, .86), TTFTms: 1100, TPS: 85,
 		},
 		{
-			ID: "anthropic/claude-haiku-4-5", Provider: "anthropic", UpstreamID: "claude-haiku-4-5", Display: "Claude Haiku 4.5",
+			ID: "anthropic/claude-haiku-5-5", Provider: "anthropic", UpstreamID: "claude-haiku-5-5", Display: "Claude Haiku 5.5",
 			Aliases: []string{"haiku"},
-			Tier:    Luna, Enabled: true, Context: 200_000, MaxOutput: 64_000,
+			Tier:    Luna, Enabled: true, Context: 1_000_000, MaxOutput: 128_000,
+			Price:         Pricing{Input: 0.10, Output: 0.50, CachedIn: 0.01, CacheWrite: 0.125, LongThreshold: 100_000, LongInMult: 5, LongOutMult: 5},
+			Caps:          Caps{Tools: true, Vision: true, ImageURLs: true, PDF: true, JSONSchema: true},
+			ThinkingStyle: ThinkAnthropicAdaptive, Efforts: effortsAnthropic, DefaultEffort: "medium",
+			Ability: ab(.69, .72, .68, .70, .69, .76, .72, .70), TTFTms: 500, TPS: 140,
+		},
+		{
+			ID: "anthropic/claude-haiku-4-5", Provider: "anthropic", UpstreamID: "claude-haiku-4-5", Display: "Claude Haiku 4.5",
+
+			Tier: Luna, Context: 200_000, MaxOutput: 64_000,
 			Price:         Pricing{Input: 1, Output: 5, CachedIn: 0.10, CacheWrite: 1.25},
 			Caps:          Caps{Tools: true, ForcedToolChoice: true, Vision: true, ImageURLs: true, PDF: true, JSONSchema: true, Sampling: true, Prefill: true},
 			ThinkingStyle: ThinkAnthropicBudget, Efforts: effortsHaiku, DefaultEffort: "none",
@@ -142,12 +188,33 @@ func Builtin() []*Model {
 
 		// ───────────────────────────── Google Gemini (generateContent) ─────────────────────────────
 		{
+			ID: "gemini/gemini-4-carbon", Provider: "gemini", UpstreamID: "gemini-4-carbon", Display: "Gemini 4 Carbon",
+			Tier: Astra, Enabled: true, Context: 1_048_576, MaxOutput: 65_536,
+			Price: Pricing{Input: 4, Output: 20, CachedIn: 0.20},
+			Caps:  gemini4Caps, ThinkingStyle: ThinkGeminiLevel, Efforts: effortsGemini3, DefaultEffort: "medium",
+			Ability: ab(.96, .96, .97, .95, .90, .95, .96, .97), TTFTms: 2200, TPS: 85,
+		},
+		{
+			ID: "gemini/gemini-4-neon", Provider: "gemini", UpstreamID: "gemini-4-neon", Display: "Gemini 4 Neon",
+			Tier: Sol, Enabled: true, Context: 1_048_576, MaxOutput: 65_536,
+			Price: Pricing{Input: 3, Output: 15, CachedIn: 0.15},
+			Caps:  gemini4Caps, ThinkingStyle: ThinkGeminiLevel, Efforts: effortsGemini4, DefaultEffort: "high",
+			Ability: ab(.93, .94, .94, .92, .88, .93, .93, .95), TTFTms: 1400, TPS: 125,
+		},
+		{
+			ID: "gemini/gemini-4-hydrogen", Provider: "gemini", UpstreamID: "gemini-4-hydrogen", Display: "Gemini 4 Hydrogen",
+			Tier: Terra, Enabled: true, Context: 1_048_576, MaxOutput: 65_536,
+			Price: Pricing{Input: 1.50, Output: 7.50, CachedIn: 0.075},
+			Caps:  gemini4Caps, ThinkingStyle: ThinkGeminiLevel, Efforts: effortsGemini4, DefaultEffort: "high",
+			Ability: ab(.86, .87, .89, .86, .82, .86, .87, .90), TTFTms: 900, TPS: 160,
+		},
+		{
 			ID: "gemini/gemini-3.1-pro-preview", Provider: "gemini", UpstreamID: "gemini-3.1-pro-preview", Display: "Gemini 3.1 Pro (preview)",
 			Aliases: []string{"gemini-pro"},
 			Tier:    Sol, Enabled: true, Context: 1_048_576, MaxOutput: 65_536,
 			Price:         Pricing{Input: 2, Output: 12, CachedIn: 0.20, LongThreshold: 200_000, LongInMult: 2, LongOutMult: 1.5},
 			Caps:          Caps{Audio: true, Tools: true, ForcedToolChoice: true, Vision: true, PDF: true, JSONSchema: true, Sampling: true, Prefill: true, Seed: true},
-			ThinkingStyle: ThinkGeminiLevel, Efforts: effortsGeminiPro, DefaultEffort: "high",
+			ThinkingStyle: ThinkGeminiLevel, Efforts: effortsGemini3, DefaultEffort: "high",
 			Ability: ab(.89, .87, .91, .91, .85, .86, .85, .91), TTFTms: 2200, TPS: 80,
 		},
 		{
@@ -158,24 +225,32 @@ func Builtin() []*Model {
 			PromoPrice:    &Pricing{Input: 0.75, Output: 3.75, CachedIn: 0.075},
 			PromoUntil:    geminiPromoEnd,
 			Caps:          Caps{Audio: true, Tools: true, ForcedToolChoice: true, Vision: true, PDF: true, JSONSchema: true, Sampling: true, Prefill: true, Seed: true},
-			ThinkingStyle: ThinkGeminiLevel, Efforts: effortsGemini3, DefaultEffort: "high",
+			ThinkingStyle: ThinkGeminiLevel, Efforts: effortsGemini3, DefaultEffort: "medium",
 			Ability: ab(.82, .83, .85, .84, .78, .80, .82, .86), TTFTms: 900, TPS: 160,
+		},
+		{
+			ID: "gemini/gemini-3.5-flash-lite", Provider: "gemini", UpstreamID: "gemini-3.5-flash-lite", Display: "Gemini 3.5 Flash-Lite",
+			Tier: Luna, Enabled: true, Context: 1_048_576, MaxOutput: 65_536,
+			Price:         Pricing{Input: 0.30, Output: 2.50, CachedIn: 0.03},
+			Caps:          Caps{Audio: true, Tools: true, ForcedToolChoice: true, Vision: true, PDF: true, JSONSchema: true, Sampling: true, Prefill: true, Seed: true},
+			ThinkingStyle: ThinkGeminiLevel, Efforts: effortsGeminiLite, DefaultEffort: "minimal",
+			Ability: ab(.68, .68, .70, .70, .66, .70, .67, .75), TTFTms: 450, TPS: 220,
 		},
 		{
 			ID: "gemini/gemini-3.1-flash-lite", Provider: "gemini", UpstreamID: "gemini-3.1-flash-lite", Display: "Gemini 3.1 Flash-Lite",
 			Tier: Luna, Enabled: true, Context: 1_048_576, MaxOutput: 65_536,
 			Price:         Pricing{Input: 0.25, Output: 1.50, CachedIn: 0.025},
 			Caps:          Caps{Audio: true, Tools: true, ForcedToolChoice: true, Vision: true, PDF: true, JSONSchema: true, Sampling: true, Prefill: true, Seed: true},
-			ThinkingStyle: ThinkGeminiLevel, Efforts: effortsGeminiPro, DefaultEffort: "low",
+			ThinkingStyle: ThinkGeminiLevel, Efforts: effortsGeminiLite, DefaultEffort: "minimal",
 			Ability: ab(.62, .60, .65, .66, .60, .64, .58, .70), TTFTms: 450, TPS: 220,
 		},
 		{
 			ID: "gemini/gemini-2.5-flash-lite", Provider: "gemini", UpstreamID: "gemini-2.5-flash-lite", Display: "Gemini 2.5 Flash-Lite",
-			Tier: Luna, Enabled: true, Context: 1_048_576, MaxOutput: 65_536,
+			Tier: Luna, Context: 1_048_576, MaxOutput: 65_536,
 			Price:         Pricing{Input: 0.10, Output: 0.40, CachedIn: 0.01},
 			Caps:          Caps{Audio: true, Tools: true, ForcedToolChoice: true, Vision: true, PDF: true, JSONSchema: true, Sampling: true, Prefill: true, Seed: true},
 			ThinkingStyle: ThinkGeminiBudget, Efforts: effortsGemini25, DefaultEffort: "none",
-			Ability: ab(.48, .46, .50, .55, .52, .55, .45, .58), TTFTms: 350, TPS: 250, Verbosity: 0.9,
+			Ability: ab(.48, .46, .50, .55, .52, .55, .45, .58), TTFTms: 350, TPS: 250, Verbosity: 0.9, Notes: "requires prior Gemini 2.5 usage",
 		},
 		{
 			ID: "gemini/gemini-2.5-pro", Provider: "gemini", UpstreamID: "gemini-2.5-pro", Display: "Gemini 2.5 Pro",

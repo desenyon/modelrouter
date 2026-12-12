@@ -421,3 +421,25 @@ func TestCompatTranslation(t *testing.T) {
 		t.Fatalf("bad parse: %+v", r)
 	}
 }
+
+func TestGeminiEffortRoundTrip(t *testing.T) {
+	a := gemini.New("", "", nil)
+	for _, m := range catalog.Builtin() {
+		if m.ThinkingStyle != catalog.ThinkGeminiLevel {
+			continue
+		}
+		for _, effort := range m.Efforts {
+			r := toolReq()
+			r.Temperature = new(0.2)
+			body := a.BuildRequest(&provider.Call{Req: r, Model: m, Effort: effort, MaxTokens: 4000})
+			gc := body["generationConfig"].(map[string]any)
+			got := gc["thinkingConfig"].(map[string]any)["thinkingLevel"]
+			if got != effort {
+				t.Errorf("%s: planned %s, sent %s", m.ID, effort, got)
+			}
+			if strings.HasPrefix(m.UpstreamID, "gemini-4-") && gc["temperature"] != nil {
+				t.Error("sent unsupported sampling parameters")
+			}
+		}
+	}
+}

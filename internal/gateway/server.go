@@ -43,7 +43,7 @@ import (
 )
 
 // Version is reported by the server and CLI.
-const Version = "3.0.0"
+const Version = "4.0.0"
 
 // Server is the gateway.
 type Server struct {

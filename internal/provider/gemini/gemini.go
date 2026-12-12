@@ -144,13 +144,13 @@ func thinkingConfig(call *provider.Call) map[string]any {
 	case catalog.ThinkGeminiLevel:
 		lvl := e
 		switch e {
-		case "none", "minimal":
+		case "none":
 			lvl = "low"
-		case "xhigh", "max":
+		case "max":
 			lvl = "high"
 		}
 		if call.Model != nil && !call.Model.SupportsEffort(lvl) {
-			if lvl == "medium" {
+			if lvl == "medium" || lvl == "xhigh" {
 				lvl = "high"
 			} else {
 				lvl = "low"

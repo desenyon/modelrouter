@@ -111,8 +111,11 @@ func TestModelPinRespectedEvenWhenEasy(t *testing.T) {
 
 func TestContextWindowExcludes(t *testing.T) {
 	in := input("summarize", 0.3, map[string]float64{"long_context": 1}, 500)
-	in.Feat.InputTokens = 400_000 // > Haiku's 200K
-	p, err := Optimize(testCatalog(t), in, Env{Now: now})
+	in.Feat.InputTokens = 400_000 // > Haiku 4.5's 200K
+	cat := testCatalog(t)
+	haiku, _ := cat.Lookup("claude-haiku-4-5")
+	haiku.Enabled = true // Exercise the shorter legacy window alongside current models.
+	p, err := Optimize(cat, in, Env{Now: now})
 	if err != nil {
 		t.Fatal(err)
 	}
