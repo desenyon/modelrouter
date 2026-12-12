@@ -347,6 +347,9 @@ func printPlan(p *optimize.Plan, took time.Duration) {
 	fmt.Printf(")\n\n")
 	fmt.Printf("mode         %s   floor P≥%.2f   value $%.3f   λ %.2f\n", p.Mode, p.Objective.Floor, p.Objective.ValueUSD, p.Lambda)
 	fmt.Printf("selection    %s   probability %.3f   all planned attempts $%.6f\n", p.Selection, p.Propensity, p.PlannedCostUSD)
+	if e := p.Outcomes; e != nil {
+		fmt.Printf("outcomes     %d prompts × %d arms   score k=%d weight %.2f   cost k=%d weight %.2f\n", e.Rows, e.Arms, e.Score.K, e.Score.Weight, e.Cost.K, e.Cost.Weight)
+	}
 	fmt.Printf("difficulty   %.3f ± %.3f  (semantic %.3f: knn %.3f, ridge %.3f; max sim %.2f) → risk-adjusted %.3f\n",
 		pr.Difficulty, pr.Uncertainty, pr.Semantic, pr.KNN, pr.Ridge, pr.MaxSim, p.Difficulty)
 	type kv struct {

@@ -41,6 +41,7 @@ models:
   #   ability: {reasoning: 0.8, coding: 0.82, math: 0.84}
 
 router:
+  # outcomes_path: ./train.jsonl  # restrict auto routing to scored model/effort pairs
   default_mode: balance          # cost | balance | quality | fast
   # Utility = value_usd·P(success) − λ·cost − latency_usd_per_s·seconds, subject to P ≥ quality_floor.
   # risk inflates predicted difficulty by risk·uncertainty (guards against under-routing).

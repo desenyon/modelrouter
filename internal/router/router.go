@@ -19,12 +19,14 @@ import (
 	"github.com/desenyon/modelrouter/internal/health"
 	"github.com/desenyon/modelrouter/internal/learn"
 	"github.com/desenyon/modelrouter/internal/optimize"
+	"github.com/desenyon/modelrouter/internal/outcome"
 	"github.com/desenyon/modelrouter/internal/predict"
 	"github.com/desenyon/modelrouter/internal/session"
 )
 
 // Router is safe for concurrent use.
 type Router struct {
+	Outcomes    *outcome.Profile
 	Catalog     *catalog.Catalog
 	Predictor   *predict.Predictor
 	Health      *health.Tracker
@@ -202,6 +204,11 @@ func (r *Router) Route(req *canon.Request) (*Decision, error) {
 		r.rngMu.Unlock()
 	}
 	in := optimize.Input{Req: req, Feat: feat, Pred: pred, Mode: mode, Obj: r.Objectives[mode], Pin: pin, Session: dec.Session}
+	// Exact model pins retain normal catalog effort selection even when the
+	// automatic pool is restricted to measured arms.
+	if r.Outcomes != nil && pin.Kind != optimize.PinModel {
+		in.Outcomes = r.Outcomes.Estimate(vec)
+	}
 	plan, err := optimize.Optimize(r.Catalog, in, env)
 	if err != nil {
 		return nil, err

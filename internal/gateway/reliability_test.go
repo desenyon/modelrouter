@@ -323,3 +323,42 @@ func TestShortPreviewPreservesConstraints(t *testing.T) {
 		}
 	}
 }
+
+func TestProfileRestrictsAutomaticRoutes(t *testing.T) {
+	cfg := config.Default()
+	cfg.Learning.Disabled = true
+	cfg.Router.OutcomesPath = filepath.Join(t.TempDir(), "outcomes.jsonl")
+	line := `{"prompt":"one","results":[{"model":"openai/gpt-6-astra","effort":"high","score":1,"cost_usd":0.0001},{"model":"openai/gpt-6-luna","effort":"low","score":0.1,"cost_usd":0.0001}]}`
+	if err := os.WriteFile(cfg.Router.OutcomesPath, []byte(line+"\n"+strings.Replace(line, "one", "two", 1)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(t.Context(), cfg, Options{Embedder: syntheticEmbedder{}, Providers: map[string]provider.Provider{"openai": &echoProv{name: "openai"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	w := request(s, "/v1/route", `{"prompt":"hi"}`, nil)
+	if w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	var out struct {
+		Plan struct {
+			Chosen     struct{ Model, Effort string }
+			Candidates []any
+		}
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Plan.Chosen.Model != "openai/gpt-6-astra" || out.Plan.Chosen.Effort != "high" || len(out.Plan.Candidates) != 2 {
+		t.Fatalf("profile not applied: %+v", out)
+	}
+	w = request(s, "/v1/route", `{"prompt":"hi","router":{"min_quality":0.8,"max_total_cost_usd":0.0001}}`, nil)
+	if w.Code != 400 {
+		t.Fatal("historical cost weakened catalog cap")
+	}
+	w = request(s, "/v1/route", `{"prompt":"hi","model":"gpt-6.1-sol"}`, nil)
+	if w.Code != 200 {
+		t.Fatal("profile blocked explicit pin")
+	}
+}

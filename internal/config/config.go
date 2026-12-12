@@ -78,6 +78,7 @@ type ModelOverride struct {
 
 // RouterConfig controls routing objectives.
 type RouterConfig struct {
+	OutcomesPath  string                        `yaml:"outcomes_path"`
 	DefaultMode   string                        `yaml:"default_mode"`
 	Objectives    map[string]optimize.Objective `yaml:"objectives"`
 	ExploreRate   float64                       `yaml:"explore_rate"`
@@ -188,6 +189,7 @@ func applyEnv(c *Config) {
 		c.APIKeys = []string{v}
 	}
 	set(&c.AdminKey, "MODELROUTER_ADMIN_KEY")
+	set(&c.Router.OutcomesPath, "MODELROUTER_OUTCOMES_PATH")
 	set(&c.Router.DefaultMode, "MODELROUTER_MODE")
 	set(&c.Providers.OpenAI.APIKey, "OPENAI_API_KEY")
 	set(&c.Providers.OpenAI.BaseURL, "OPENAI_BASE_URL")
@@ -331,11 +333,13 @@ func (c Config) BuildCatalog() (*catalog.Catalog, error) {
 			}
 			m.Ability[a] = v
 		}
-		if !exists && len(o.Ability) == 0 {
+		if !exists {
 			// Unknown model without abilities: seed from its tier's typical level.
 			lvl := []float64{0.62, 0.8, 0.88, 0.94}[m.Tier.Rank()]
 			for a := range m.Ability {
-				m.Ability[a] = lvl
+				if _, set := o.Ability[catalog.AxisNames[a]]; !set {
+					m.Ability[a] = lvl
+				}
 			}
 		}
 		if o.TTFTms > 0 {

@@ -20,6 +20,7 @@ import (
 	"github.com/desenyon/modelrouter/internal/canon"
 	"github.com/desenyon/modelrouter/internal/catalog"
 	"github.com/desenyon/modelrouter/internal/features"
+	"github.com/desenyon/modelrouter/internal/outcome"
 	"github.com/desenyon/modelrouter/internal/predict"
 	"github.com/desenyon/modelrouter/internal/session"
 )
@@ -104,35 +105,46 @@ type Env struct {
 
 // Input is one routing problem.
 type Input struct {
-	Req     *canon.Request
-	Feat    features.Features
-	Pred    predict.Prediction
-	Mode    Mode
-	Obj     Objective
-	Pin     Pin
-	Session *session.State
+	Outcomes *outcome.Estimates
+	Req      *canon.Request
+	Feat     features.Features
+	Pred     predict.Prediction
+	Mode     Mode
+	Obj      Objective
+	Pin      Pin
+	Session  *session.State
 }
 
 // Candidate is one evaluated arm.
 type Candidate struct {
-	Model       *catalog.Model `json:"-"`
-	ModelID     string         `json:"model"`
-	Tier        catalog.Tier   `json:"tier"`
-	Effort      string         `json:"effort,omitempty"`
-	P           float64        `json:"p_success"`
-	Ability     float64        `json:"ability"`
-	CostUSD     float64        `json:"cost_usd"`
-	LatencyMs   float64        `json:"latency_ms"`
-	Utility     float64        `json:"utility"`
-	InTokens    int            `json:"in_tokens"`
-	OutTokens   int            `json:"out_tokens"`
-	ReasonToks  int            `json:"reasoning_tokens"`
-	CachedToks  int            `json:"cached_tokens,omitempty"`
-	MaxTokens   int            `json:"max_tokens"`
-	Relaxed     []string       `json:"relaxed,omitempty"`
-	MeetsFloor  bool           `json:"meets_floor"`
-	Explore     bool           `json:"explore,omitempty"`
-	penaltyNote string
+	Model          *catalog.Model `json:"-"`
+	ModelID        string         `json:"model"`
+	Tier           catalog.Tier   `json:"tier"`
+	Effort         string         `json:"effort,omitempty"`
+	P              float64        `json:"p_success"`
+	Ability        float64        `json:"ability"`
+	CatalogCostUSD *float64       `json:"catalog_cost_usd,omitempty"`
+	CostUSD        float64        `json:"cost_usd"`
+	LatencyMs      float64        `json:"latency_ms"`
+	Utility        float64        `json:"utility"`
+	InTokens       int            `json:"in_tokens"`
+	OutTokens      int            `json:"out_tokens"`
+	ReasonToks     int            `json:"reasoning_tokens"`
+	CachedToks     int            `json:"cached_tokens,omitempty"`
+	MaxTokens      int            `json:"max_tokens"`
+	Relaxed        []string       `json:"relaxed,omitempty"`
+	MeetsFloor     bool           `json:"meets_floor"`
+	Explore        bool           `json:"explore,omitempty"`
+	penaltyNote    string
+}
+
+// Observed prices may be stale or drawn from shorter prompts. A learned
+// cost estimate cannot weaken a catalog-based spend constraint.
+func (c *Candidate) reserve() float64 {
+	if c.CatalogCostUSD != nil {
+		return max(*c.CatalogCostUSD, c.CostUSD)
+	}
+	return c.CostUSD
 }
 
 // Exclusion records why a model was not considered.
@@ -143,6 +155,7 @@ type Exclusion struct {
 
 // Plan is the optimizer's output.
 type Plan struct {
+	Outcomes       *outcome.Estimates `json:"outcomes,omitempty"`
 	Mode           Mode               `json:"mode"`
 	PlannedCostUSD float64            `json:"planned_cost_usd"`
 	Selection      string             `json:"selection"`
@@ -172,7 +185,7 @@ func Optimize(cat *catalog.Catalog, in Input, env Env) (*Plan, error) {
 	if env.Lambda <= 0 {
 		env.Lambda = 1
 	}
-	plan := &Plan{Mode: in.Mode, Objective: in.Obj, Lambda: env.Lambda, Prediction: in.Pred, Features: in.Feat}
+	plan := &Plan{Outcomes: in.Outcomes, Mode: in.Mode, Objective: in.Obj, Lambda: env.Lambda, Prediction: in.Pred, Features: in.Feat}
 	delta := math.Min(1, in.Pred.Difficulty+in.Obj.Risk*in.Pred.Uncertainty)
 	plan.Difficulty = round3(delta)
 
@@ -194,6 +207,12 @@ func Optimize(cat *catalog.Catalog, in Input, env Env) (*Plan, error) {
 			continue
 		}
 		for _, effort := range efforts(m, in) {
+			if in.Outcomes != nil {
+				if _, ok := in.Outcomes.Results[outcome.Arm{Model: m.ID, Effort: effort}]; !ok {
+					plan.Excluded = append(plan.Excluded, Exclusion{m.ID, "unmeasured:" + effort})
+					continue
+				}
+			}
 			c := evaluate(m, effort, delta, in, env)
 			c.Relaxed = append([]string(nil), soft...)
 			c.MeetsFloor = c.P >= floor
@@ -201,11 +220,11 @@ func Optimize(cat *catalog.Catalog, in Input, env Env) (*Plan, error) {
 				plan.Excluded = append(plan.Excluded, Exclusion{m.ID, "min_quality:" + effort})
 				continue
 			}
-			if limits.MaxTotalCostUSD > 0 && c.CostUSD > limits.MaxTotalCostUSD {
+			if limits.MaxTotalCostUSD > 0 && c.reserve() > limits.MaxTotalCostUSD {
 				plan.Excluded = append(plan.Excluded, Exclusion{m.ID, "max_total_cost:" + effort})
 				continue
 			}
-			if limits.MaxCostUSD > 0 && c.CostUSD > limits.MaxCostUSD {
+			if limits.MaxCostUSD > 0 && c.reserve() > limits.MaxCostUSD {
 				plan.Excluded = append(plan.Excluded, Exclusion{m.ID, "max_cost:" + effort})
 				continue
 			}
@@ -239,18 +258,18 @@ func Optimize(cat *catalog.Catalog, in Input, env Env) (*Plan, error) {
 		plan.Selection = "best_available"
 	}
 	// Reserve the whole plan up front. Dispatch may reorder or race alternatives.
-	plan.PlannedCostUSD = best.CostUSD
+	plan.PlannedCostUSD = best.reserve()
 	seen := map[string]bool{best.ModelID: true}
 	add := func(arms []*Candidate, limit int) {
 		for _, c := range fallbacks(arms, best, floor, len(arms)) {
 			if len(plan.Fallbacks) >= limit {
 				break
 			}
-			if seen[c.ModelID] || (limits.MaxTotalCostUSD > 0 && plan.PlannedCostUSD+c.CostUSD > limits.MaxTotalCostUSD) {
+			if seen[c.ModelID] || (limits.MaxTotalCostUSD > 0 && plan.PlannedCostUSD+c.reserve() > limits.MaxTotalCostUSD) {
 				continue
 			}
 			plan.Fallbacks = append(plan.Fallbacks, c)
-			plan.PlannedCostUSD += c.CostUSD
+			plan.PlannedCostUSD += c.reserve()
 			seen[c.ModelID] = true
 		}
 	}
@@ -495,6 +514,11 @@ func evaluate(m *catalog.Model, effort string, delta float64, in Input, env Env)
 	}
 	theta := predict.EffectiveAbility(ability, m.DefaultEffort, effort, in.Pred.Axes)
 	p := predict.SuccessProb(theta, delta)
+	var measured outcome.Result
+	if in.Outcomes != nil {
+		measured = in.Outcomes.Results[outcome.Arm{Model: m.ID, Effort: effort}]
+		p = measured.Score
+	}
 
 	// Soft-constraint and pin-agnostic quality adjustments.
 	note := ""
@@ -527,6 +551,11 @@ func evaluate(m *catalog.Model, effort string, delta float64, in Input, env Env)
 	price := m.PriceAt(env.Now)
 	cost := price.Cost(inTok, cached, 0, visible+reason)
 
+	var catalogCost *float64
+	if in.Outcomes != nil {
+		catalogCost = new(cost)
+		cost = measured.Cost
+	}
 	ttft, tps := m.TTFTms, m.TPS
 	if env.Speed != nil {
 		if ot, otps, n := env.Speed(m.ID); n >= 3 {
@@ -554,7 +583,7 @@ func evaluate(m *catalog.Model, effort string, delta float64, in Input, env Env)
 	}
 	return &Candidate{
 		Model: m, ModelID: m.ID, Tier: m.Tier, Effort: effort, P: p, Ability: round3(theta),
-		CostUSD: cost, LatencyMs: math.Round(latency), Utility: u,
+		CostUSD: cost, CatalogCostUSD: catalogCost, LatencyMs: math.Round(latency), Utility: u,
 		InTokens: inTok, OutTokens: visible, ReasonToks: reason, CachedToks: cached, MaxTokens: maxTok,
 		penaltyNote: note,
 	}

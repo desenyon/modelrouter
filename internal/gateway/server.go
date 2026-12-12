@@ -30,6 +30,7 @@ import (
 	"github.com/desenyon/modelrouter/internal/health"
 	"github.com/desenyon/modelrouter/internal/learn"
 	"github.com/desenyon/modelrouter/internal/optimize"
+	"github.com/desenyon/modelrouter/internal/outcome"
 	"github.com/desenyon/modelrouter/internal/predict"
 	"github.com/desenyon/modelrouter/internal/provider"
 	"github.com/desenyon/modelrouter/internal/provider/anthropic"
@@ -123,6 +124,17 @@ func New(ctx context.Context, cfg config.Config, opt Options) (*Server, error) {
 		Learner: s.learner, Budget: s.budget, Objectives: cfg.Objectives(), DefaultMode: defMode,
 		Ready:   func(p string) bool { _, ok := s.providers[p]; return ok },
 		Explore: cfg.Router.ExploreRate, SwitchUSD: cfg.Router.SwitchPenalty,
+	}
+	if path := cfg.Router.OutcomesPath; path != "" {
+		rows, err := outcome.Load(path, cat)
+		if err != nil {
+			return nil, fmt.Errorf("router outcomes: %w", err)
+		}
+		profile, err := outcome.Train(rows, em)
+		if err != nil {
+			return nil, fmt.Errorf("router outcomes: %w", err)
+		}
+		s.Router.Outcomes = profile
 	}
 	d := cfg.Dispatch
 	s.disp = dispatch.New(s.providers, s.health, control.NewRetryBudget(d.RetryRatio), dispatch.Config{
@@ -711,7 +723,7 @@ func decisionRecord(req *canon.Request, dec *router.Decision, id string, res *di
 		"ts": time.Now().UTC().Format(time.RFC3339Nano), "id": id, "requested": req.Model, "mode": dec.Mode,
 		"difficulty": dec.Plan.Prediction.Difficulty, "uncertainty": dec.Plan.Prediction.Uncertainty,
 		"axes": dec.Plan.Prediction.Axes.Map(), "features": dec.Plan.Features,
-		"selection": dec.Plan.Selection, "selection_probability": dec.Plan.Propensity, "planned_cost_usd": dec.Plan.PlannedCostUSD,
+		"outcomes": dec.Plan.Outcomes, "selection": dec.Plan.Selection, "selection_probability": dec.Plan.Propensity, "planned_cost_usd": dec.Plan.PlannedCostUSD,
 		"chosen": dec.Plan.Chosen, "fallbacks": dec.Plan.Fallbacks, "lambda": dec.Plan.Lambda,
 		"attempts": res.Attempts, "cost_usd": res.CostUSD, "duration_ms": dur.Milliseconds(),
 		"routing_us": dec.RoutingTime.Microseconds(), "stream": req.Stream, "cache": res.Cache,
@@ -821,15 +833,22 @@ func (s *Server) handleModels(w http.ResponseWriter, _ *http.Request) {
 			continue
 		}
 		data = append(data, map[string]any{"id": m.ID, "object": "model", "created": created, "owned_by": m.Provider,
-			"tier": m.Tier, "auto_routed": m.Enabled, "context_window": m.Context, "max_output": m.MaxOutput})
+			"tier": m.Tier, "auto_routed": s.autoEnabled(m), "context_window": m.Context, "max_output": m.MaxOutput})
 	}
 	writeJSON(w, 200, map[string]any{"object": "list", "data": data})
+}
+
+func (s *Server) autoEnabled(m *catalog.Model) bool {
+	if s.Router.Outcomes == nil {
+		return m.Enabled
+	}
+	return s.Router.Outcomes.HasModel(m.ID)
 }
 
 func (s *Server) handleReady(w http.ResponseWriter, _ *http.Request) {
 	ready := 0
 	for _, m := range s.Router.Catalog.All() {
-		if _, ok := s.providers[m.Provider]; ok && m.Enabled {
+		if _, ok := s.providers[m.Provider]; ok && s.autoEnabled(m) {
 			ready++
 		}
 	}
@@ -856,6 +875,9 @@ func (s *Server) handleState(w http.ResponseWriter, _ *http.Request) {
 	out := map[string]any{
 		"version": Version, "uptime_s": int(time.Since(s.started).Seconds()), "providers": s.Providers(),
 		"health": s.health.SnapshotAll(), "budget": s.budget.Snapshot(), "catalog_snapshot": catalog.Snapshot,
+	}
+	if s.Router.Outcomes != nil {
+		out["outcomes"] = s.Router.Outcomes.Summary
 	}
 	if s.learner != nil {
 		out["learning"] = s.learner.Stats()
