@@ -16,6 +16,7 @@ import (
 
 func replayCommand(load func() (config.Config, error), jsonOut *bool) *cobra.Command {
 	var train, test, mode string
+	var requireGain bool
 	cmd := &cobra.Command{
 		Use:   "replay --train train.jsonl --test test.jsonl",
 		Short: "Measure decisions against held-out scores and costs without generation calls",
@@ -64,19 +65,25 @@ func replayCommand(load func() (config.Config, error), jsonOut *bool) *cobra.Com
 				return err
 			}
 			objs := cfg.Objectives()
-			var reports []eval.ReplayReport
-			for _, m := range modes {
-				r, err := eval.Replay(cat, p, profile, held, m, objs[m])
-				if err != nil {
-					return err
-				}
-				reports = append(reports, r)
+			reports, err := eval.ReplayModes(cat, p, profile, held, modes, objs)
+			if err != nil {
+				return err
 			}
 			if *jsonOut {
-				return printJSON(reports)
+				if err := printJSON(reports); err != nil {
+					return err
+				}
+			} else {
+				for _, r := range reports {
+					eval.PrintReplay(os.Stdout, r)
+				}
 			}
-			for _, r := range reports {
-				eval.PrintReplay(os.Stdout, r)
+			if requireGain {
+				for _, r := range reports {
+					if ci := r.Bootstrap; ci == nil || ci.Feasible != ci.Draws || ci.Low <= 0 {
+						return fmt.Errorf("%s: cannot establish a positive matched-budget score gain across the 95%% interval", r.Mode)
+					}
+				}
 			}
 			return nil
 		},
@@ -84,5 +91,6 @@ func replayCommand(load func() (config.Config, error), jsonOut *bool) *cobra.Com
 	cmd.Flags().StringVar(&train, "train", "", "training outcomes JSONL")
 	cmd.Flags().StringVar(&test, "test", "", "held-out outcomes JSONL")
 	cmd.Flags().StringVar(&mode, "mode", "all", "all|balance|cost|quality|fast")
+	cmd.Flags().BoolVar(&requireGain, "require-gain", false, "fail unless every selected mode beats the cost-matched baseline across the paired 95% interval")
 	return cmd
 }

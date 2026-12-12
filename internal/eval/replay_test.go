@@ -12,7 +12,7 @@ import (
 )
 
 func TestMatchedBudget(t *testing.T) {
-	points := []Point{{"small", .5, .1}, {"medium", .6, .2}, {"large", .9, .3}, {"expensive", .8, .4}}
+	points := []Point{{"small", .5, .1, 100}, {"medium", .6, .2, 200}, {"large", .9, .3, 300}, {"expensive", .8, .4, 400}}
 	if matched(points, .09) != nil {
 		t.Fatal("no arm fits")
 	}
@@ -51,5 +51,21 @@ func TestReplayUsesHeldOutCostsAndRejectsLeakage(t *testing.T) {
 	test[0].Prompt = " Write   CODE "
 	if _, err := run(); err == nil || !strings.Contains(err.Error(), "training") {
 		t.Fatalf("expected overlap error, got %v", err)
+	}
+}
+
+func TestPairedBootstrap(t *testing.T) {
+	a, b := outcome.Arm{Model: "a"}, outcome.Arm{Model: "b"}
+	var rows []outcome.Row
+	var selected []outcome.Result
+	for i := range 100 {
+		x := outcome.Result{Score: float64(i % 2), Cost: .1}
+		y := outcome.Result{Score: 1 - x.Score, Cost: .1}
+		rows = append(rows, outcome.Row{Results: map[outcome.Arm]outcome.Result{a: x, b: y}})
+		selected = append(selected, outcome.Result{Score: 1, Cost: .1})
+	}
+	ci := bootstrap(rows, selected)
+	if ci.Feasible != ci.Draws || ci.Low < .30 || ci.High > .50001 || *ci != *bootstrap(rows, selected) {
+		t.Fatal(ci)
 	}
 }
