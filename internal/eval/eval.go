@@ -105,9 +105,7 @@ func compute(ps []pair, worst int) Metrics {
 	return m
 }
 
-// LeaveOneOut evaluates kNN predictions on the bank with each exemplar held out.
-// (The ridge head is fit on the full bank, so LOO slightly flatters it; the
-// held-out set is the honest number.)
+// LeaveOneOut excludes each example from both retrieval and ridge fitting.
 func LeaveOneOut(p *predict.Predictor, worst int) Metrics {
 	bank := p.Bank()
 	ps := make([]pair, 0, len(bank))
@@ -226,7 +224,7 @@ type RoutingReport struct {
 
 // SimulateRouting routes each labeled prompt through the real optimizer.
 func SimulateRouting(cat *catalog.Catalog, p *predict.Predictor, items []predict.Labeled, mode optimize.Mode, obj optimize.Objective) RoutingReport {
-	rep := RoutingReport{Mode: string(mode), N: len(items), TierMix: map[string]float64{}, ProviderMix: map[string]float64{}}
+	rep := RoutingReport{Mode: string(mode), TierMix: map[string]float64{}, ProviderMix: map[string]float64{}}
 	var best *catalog.Model
 	for _, m := range cat.All() {
 		if m.Enabled && (best == nil || m.Ability.Dot(uniform()) > best.Ability.Dot(uniform())) {
@@ -245,6 +243,7 @@ func SimulateRouting(cat *catalog.Catalog, p *predict.Predictor, items []predict
 		if err != nil {
 			continue
 		}
+		rep.N++
 		c := plan.Chosen
 		trueAxes := predict.AxesFromMap(it.A)
 		trueP := func(m *catalog.Model, effort string) float64 {
@@ -276,7 +275,10 @@ func SimulateRouting(cat *catalog.Catalog, p *predict.Predictor, items []predict
 		}
 		rep.BaselineP += trueP(best, best.DefaultEffort)
 	}
-	n := float64(len(items))
+	if rep.N == 0 {
+		return rep
+	}
+	n := float64(rep.N)
 	for k := range rep.TierMix {
 		rep.TierMix[k] /= n
 	}
@@ -305,11 +307,11 @@ func uniform() catalog.Vec {
 
 // PrintRouting renders a routing report.
 func PrintRouting(w io.Writer, r RoutingReport) {
-	fmt.Fprintf(w, "routing simulation — mode=%s (n=%d, judged with true labels)\n", r.Mode, r.N)
+	fmt.Fprintf(w, "routing simulation — mode=%s (n=%d, simulated from difficulty labels and ability priors)\n", r.Mode, r.N)
 	fmt.Fprintf(w, "  tier mix     luna %.0f%%  terra %.0f%%  sol %.0f%%  astra %.0f%%\n", 100*r.TierMix["luna"], 100*r.TierMix["terra"], 100*r.TierMix["sol"], 100*r.TierMix["astra"])
 	fmt.Fprintf(w, "  providers    openai %.0f%%  anthropic %.0f%%  gemini %.0f%%\n", 100*r.ProviderMix["openai"], 100*r.ProviderMix["anthropic"], 100*r.ProviderMix["gemini"])
-	fmt.Fprintf(w, "  cost         $%.5f/req vs $%.5f always-top-model  (%.0f%% saved)\n", r.MeanCostUSD, r.BaselineUSD, 100*r.Savings)
+	fmt.Fprintf(w, "  cost         $%.5f/req vs $%.5f always-top-model  (%.2f%% estimated savings)\n", r.MeanCostUSD, r.BaselineUSD, 100*r.Savings)
 	fmt.Fprintf(w, "  success      mean P %.3f vs %.3f always-top-model\n", r.MeanTrueP, r.BaselineP)
-	fmt.Fprintf(w, "  errors       under-served %.1f%% (true P<0.7)   overspent %.1f%%\n", 100*r.UnderServed, 100*r.Overspent)
+	fmt.Fprintf(w, "  errors       under-served %.1f%% (simulated P<0.7)   overspent %.1f%%\n", 100*r.UnderServed, 100*r.Overspent)
 	fmt.Fprintf(w, "  latency      %.0fµs mean decision time (embed + predict + optimize)\n", r.MeanRoutingUs)
 }

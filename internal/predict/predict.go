@@ -368,7 +368,17 @@ func (p *Predictor) PredictVec(v []float32, lex Lex, ntok int, neighbors bool) P
 
 // PredictLOO predicts while excluding exemplar index skip (leave-one-out).
 func (p *Predictor) PredictLOO(v []float32, lex Lex, skip int) Prediction {
-	return p.predictVec(p.bank.Load(), v, lex, 1, false, skip)
+	b := p.bank.Load()
+	if skip < 0 || skip >= len(b.ex) {
+		return p.predictVec(b, v, lex, 1, false, -1)
+	}
+	// Fit both the feature standardization and ridge coefficients without
+	// the held-out label. This path runs only in offline evaluation.
+	ex := make([]Exemplar, 0, len(b.ex)-1)
+	ex = append(ex, b.ex[:skip]...)
+	ex = append(ex, b.ex[skip+1:]...)
+	held := &bank{ex: ex, ridge: fitRidge(ex, p.emb.Dim(), p.cfg.Lambda)}
+	return p.predictVec(held, v, lex, 1, false, -1)
 }
 
 // Bank exposes the exemplar slice (read-only).

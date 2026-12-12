@@ -266,6 +266,17 @@ func (r residuals) improvement() (gain, weight float64) {
 
 func (p *Profile) fit() {
 	ks := []int{1, 4, 16, 64}
+	// Fit score weights on *relative* success. A hard prompt that lowers
+	// all scores equally provides no signal about which model to select.
+	centers := make([]float64, p.Rows)
+	var total float64
+	for i, ys := range p.values {
+		for _, y := range ys {
+			centers[i] += y.Score
+		}
+		centers[i] /= float64(p.Arms)
+		total += centers[i]
+	}
 	scores, costs := make([]residuals, len(ks)), make([]residuals, len(ks))
 	// Deterministically bound startup work for large profiles.
 	n := min(p.Rows, 256)
@@ -276,14 +287,17 @@ func (p *Profile) fit() {
 			sum := p.sums[j]
 			global := Result{sum.Score - y.Score, sum.Cost - y.Cost}.divide(p.Rows - 1)
 			var local Result
+			var center float64
 			next := 0
 			for rank, h := range hits {
 				x := p.values[h.idx][j]
 				local.Score += x.Score
+				center += centers[h.idx]
 				local.Cost += x.Cost
 				if rank+1 == ks[next] {
 					avg := local.divide(rank + 1)
-					scores[next].add(global.Score, avg.Score, y.Score)
+					scores[next].add(global.Score-(total-centers[skip])/float64(p.Rows-1),
+						avg.Score-center/float64(rank+1), y.Score-centers[skip])
 					costs[next].add(global.Cost, avg.Cost, y.Cost)
 					next++
 				}

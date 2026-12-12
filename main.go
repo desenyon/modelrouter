@@ -314,7 +314,7 @@ Any provider model id (e.g. claude-sonnet-5-5, gpt-6.1-sol) is routed directly.`
 		},
 	}
 
-	root.AddCommand(serve, route, models, evalCmd, doc, emb, version)
+	root.AddCommand(replayCommand(load, &jsonOut), serve, route, models, evalCmd, doc, emb, version)
 	root.RunE = serve.RunE
 	root.Flags().AddFlagSet(serve.Flags())
 	if err := root.Execute(); err != nil {
