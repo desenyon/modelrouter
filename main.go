@@ -21,6 +21,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	apiopenai "github.com/desenyon/modelrouter/internal/api/openai"
 	"github.com/desenyon/modelrouter/internal/canon"
 	"github.com/desenyon/modelrouter/internal/catalog"
 	"github.com/desenyon/modelrouter/internal/config"
@@ -38,7 +39,7 @@ func main() {
 	var jsonOut bool
 	root := &cobra.Command{
 		Use:   "modelrouter",
-		Short: "Expected-value model router for OpenAI, Anthropic and Gemini",
+		Short: "Route chat requests and replay measured model outcomes",
 		Long: `modelrouter is an OpenAI-compatible gateway. Send model "auto" and every
 request is routed to the (model, reasoning-effort) pair that maximizes
 
@@ -46,7 +47,9 @@ request is routed to the (model, reasoning-effort) pair that maximizes
 
 subject to hard constraints. P(success) comes from a local embedding model
 (pure Go, ~30µs) that estimates difficulty and skill mix, matched against
-per-model abilities that are refined online from feedback.
+per-model abilities that are refined online from feedback. Load a scored
+outcome matrix to learn model-specific quality and cost. Use replay to test
+those choices on separate prompts before deployment.
 
 Virtual models: auto, auto:cost, auto:quality, auto:fast,
                 luna, terra, sol, astra (tiers), openai/auto, anthropic/auto, gemini/auto.
@@ -111,7 +114,7 @@ Any provider model id (e.g. claude-sonnet-5-5, gpt-6.2-sol) is routed directly.`
 	}
 	serve.Flags().StringVar(&modeFlag, "mode", "", "default mode: cost|balance|quality|fast")
 
-	var routeModel, routeMode string
+	var routeModel, routeMode, requestPath string
 	var configuredOnly bool
 	route := &cobra.Command{
 		Use:   "route [prompt...]",
@@ -121,20 +124,20 @@ Any provider model id (e.g. claude-sonnet-5-5, gpt-6.2-sol) is routed directly.`
 			if err != nil {
 				return err
 			}
-			prompt := strings.Join(args, " ")
-			if prompt == "" {
-				b, _ := io.ReadAll(io.LimitReader(os.Stdin, 8<<20))
-				prompt = string(b)
+			req, err := previewRequest(args, requestPath, cmd.InOrStdin())
+			if err != nil {
+				return err
 			}
-			if strings.TrimSpace(prompt) == "" {
-				return errors.New("provide a prompt as arguments or on stdin")
+			if cmd.Flags().Changed("model") || req.Model == "" {
+				req.Model = routeModel
+			}
+			if cmd.Flags().Changed("mode") {
+				req.Router.Mode = routeMode
 			}
 			srv, err := previewServer(cmd.Context(), cfg, configuredOnly)
 			if err != nil {
 				return err
 			}
-			req := &canon.Request{Model: routeModel, Router: canon.RouterOptions{Mode: routeMode},
-				Messages: []canon.Message{{Role: canon.RoleUser, Parts: []canon.Part{{Type: canon.PartText, Text: prompt}}}}}
 			dec, err := srv.Router.Route(req)
 			if err != nil {
 				return err
@@ -146,6 +149,7 @@ Any provider model id (e.g. claude-sonnet-5-5, gpt-6.2-sol) is routed directly.`
 			return nil
 		},
 	}
+	route.Flags().StringVar(&requestPath, "request", "", "preview a full Chat Completions JSON file (- for stdin)")
 	route.Flags().StringVar(&routeModel, "model", "auto", "requested model (auto, auto:quality, sol, claude-opus-5-5, …)")
 	route.Flags().StringVar(&routeMode, "mode", "", "cost|balance|quality|fast")
 	route.Flags().BoolVar(&configuredOnly, "configured", false, "only consider providers with credentials")
@@ -322,6 +326,39 @@ Any provider model id (e.g. claude-sonnet-5-5, gpt-6.2-sol) is routed directly.`
 	}
 }
 
+func previewRequest(args []string, path string, stdin io.Reader) (*canon.Request, error) {
+	if path != "" {
+		if len(args) > 0 {
+			return nil, errors.New("provide either --request or a prompt")
+		}
+		if path == "-" {
+			return apiopenai.Decode(stdin)
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		return apiopenai.Decode(f)
+	}
+	prompt := strings.Join(args, " ")
+	if prompt == "" {
+		const maxBytes = 8 << 20
+		b, err := io.ReadAll(io.LimitReader(stdin, maxBytes+1))
+		if err != nil {
+			return nil, err
+		}
+		if len(b) > maxBytes {
+			return nil, errors.New("prompt exceeds 8 MiB")
+		}
+		prompt = string(b)
+	}
+	if strings.TrimSpace(prompt) == "" {
+		return nil, errors.New("provide a prompt as arguments or on stdin")
+	}
+	return &canon.Request{Messages: []canon.Message{{Role: canon.RoleUser, Parts: []canon.Part{{Type: canon.PartText, Text: prompt}}}}}, nil
+}
+
 // previewServer builds a gateway for offline decisions. By default all
 // native providers are treated as available so the preview shows the
 // unconstrained choice.
@@ -329,8 +366,10 @@ func previewServer(ctx context.Context, cfg config.Config, configuredOnly bool) 
 	opt := gateway.Options{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	if !configuredOnly {
 		opt.Providers = map[string]provider.Provider{"openai": nil, "anthropic": nil, "gemini": nil}
-		for _, e := range cfg.Providers.Extra {
-			opt.Providers[e.Name] = nil
+		for _, m := range cfg.Models {
+			if m.Provider != "" {
+				opt.Providers[m.Provider] = nil
+			}
 		}
 	}
 	cfg.Telemetry.DecisionLog = ""
@@ -383,7 +422,7 @@ func printPlan(p *optimize.Plan, took time.Duration) {
 	}
 	fmt.Println()
 	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
-	fmt.Fprintln(tw, "\tMODEL\tEFFORT\tP(success)\tEST COST\tEST LATENCY\tUTILITY")
+	fmt.Fprintln(tw, "\tMODEL\tEFFORT\tQUALITY\tEST COST\tEST LATENCY\tUTILITY")
 	for _, x := range p.Table {
 		mark := " "
 		if x == c {

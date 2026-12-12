@@ -3,8 +3,10 @@ package config
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -161,7 +163,9 @@ func Load(path string) (Config, error) {
 			return Config{}, fmt.Errorf("parse config: %w", err)
 		}
 	}
-	applyEnv(&cfg)
+	if err := applyEnv(&cfg); err != nil {
+		return Config{}, err
+	}
 	if cfg.Learning.StatePath == "" {
 		if dir, err := os.UserConfigDir(); err == nil {
 			cfg.Learning.StatePath = filepath.Join(dir, "modelrouter", "learned.json")
@@ -170,7 +174,7 @@ func Load(path string) (Config, error) {
 	return cfg, cfg.Validate()
 }
 
-func applyEnv(c *Config) {
+func applyEnv(c *Config) error {
 	set := func(dst *string, keys ...string) {
 		for _, k := range keys {
 			if v := os.Getenv(k); v != "" {
@@ -201,7 +205,11 @@ func applyEnv(c *Config) {
 	set(&c.Learning.StatePath, "MODELROUTER_STATE_PATH")
 	set(&c.Telemetry.DecisionLog, "MODELROUTER_DECISION_LOG")
 	if v := os.Getenv("MODELROUTER_BUDGET_USD_PER_HOUR"); v != "" {
-		fmt.Sscanf(v, "%g", &c.Budget.USDPerHour)
+		target, err := strconv.ParseFloat(v, 64)
+		if err != nil {
+			return fmt.Errorf("MODELROUTER_BUDGET_USD_PER_HOUR must be numeric")
+		}
+		c.Budget.USDPerHour = target
 	}
 	for i := range c.Providers.Extra {
 		e := &c.Providers.Extra[i]
@@ -209,6 +217,16 @@ func applyEnv(c *Config) {
 			e.APIKey = os.Getenv(e.APIKeyEnv)
 		}
 	}
+	return nil
+}
+
+func nonnegative(xs ...float64) bool {
+	for _, x := range xs {
+		if math.IsInf(x, 0) || math.IsNaN(x) || x < 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // Validate checks settings.
@@ -224,10 +242,22 @@ func (c Config) Validate() error {
 	if _, ok := optimize.ParseMode(c.Router.DefaultMode); !ok {
 		return fmt.Errorf("unknown router.default_mode %q (cost|balance|quality|fast)", c.Router.DefaultMode)
 	}
-	for k := range c.Router.Objectives {
-		if _, ok := optimize.ParseMode(k); !ok {
+	if !nonnegative(c.Budget.USDPerHour, c.Router.SwitchPenalty, c.Router.ExploreRate, c.Learning.LearningRate, c.Dispatch.RetryRatio) {
+		return fmt.Errorf("budget, penalties, and rates must be finite and non-negative")
+	}
+	seenModes := map[optimize.Mode]bool{}
+	for k, obj := range c.Router.Objectives {
+		if !nonnegative(obj.Floor, obj.LatencyUSD, obj.ValueUSD, obj.Risk) || obj.Floor > 1 {
+			return fmt.Errorf("router.objectives: invalid parameters for %q", k)
+		}
+		mode, ok := optimize.ParseMode(k)
+		if !ok {
 			return fmt.Errorf("router.objectives: unknown mode %q", k)
 		}
+		if seenModes[mode] {
+			return fmt.Errorf("router.objectives: duplicate mode %q", mode)
+		}
+		seenModes[mode] = true
 	}
 	if c.Router.ExploreRate < 0 || c.Router.ExploreRate > 0.2 {
 		return fmt.Errorf("router.explore_rate must be in [0, 0.2]")
@@ -275,6 +305,12 @@ func (c Config) BuildCatalog() (*catalog.Catalog, error) {
 		byID[m.ID] = m
 	}
 	for _, o := range c.Models {
+		if price := o.Price; price != nil && (price.LongThreshold < 0 || !nonnegative(price.Input, price.Output, price.CachedIn, price.CacheWrite, price.LongInMult, price.LongOutMult)) {
+			return nil, fmt.Errorf("models: %s: prices and multipliers must be finite and non-negative", o.ID)
+		}
+		if !nonnegative(o.TTFTms, o.TPS) || o.MaxOutput < 0 || o.Context < 0 {
+			return nil, fmt.Errorf("models: %s: invalid speed or token limit", o.ID)
+		}
 		m, exists := byID[o.ID]
 		if !exists {
 			if o.Provider == "" || o.UpstreamID == "" || o.Tier == "" || o.Context == 0 || o.Price == nil {
@@ -330,6 +366,9 @@ func (c Config) BuildCatalog() (*catalog.Catalog, error) {
 			a, ok := catalog.ParseAxis(k)
 			if !ok {
 				return nil, fmt.Errorf("models: %s: unknown ability axis %q", o.ID, k)
+			}
+			if !nonnegative(v) || v > 1 {
+				return nil, fmt.Errorf("models: %s: invalid ability for %s", o.ID, k)
 			}
 			m.Ability[a] = v
 		}

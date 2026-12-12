@@ -1,0 +1,1 @@
+{"prompt":"Compare two sorting algorithms","results":[{"model":"openai/gpt-6-luna","effort":"low","score":1,"cost_usd":0.0002},{"model":"openai/gpt-6.2-sol","effort":"medium","score":1,"cost_usd":0.002}]}

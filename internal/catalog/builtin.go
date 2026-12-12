@@ -132,7 +132,6 @@ func Builtin() []*Model {
 		},
 		{
 			ID: "anthropic/claude-fable-5-1", Provider: "anthropic", UpstreamID: "claude-fable-5-1", Display: "Claude Fable 5.1",
-
 			Tier: Astra, Context: 1_000_000, MaxOutput: 128_000,
 			Price: Pricing{Input: 10, Output: 50, CachedIn: 0.25, CacheWrite: 12.5},
 			// Forced tool_choice and sampling params are rejected (400); thinking always on.
@@ -170,7 +169,6 @@ func Builtin() []*Model {
 		},
 		{
 			ID: "anthropic/claude-haiku-4-5", Provider: "anthropic", UpstreamID: "claude-haiku-4-5", Display: "Claude Haiku 4.5",
-
 			Tier: Luna, Context: 200_000, MaxOutput: 64_000,
 			Price:         Pricing{Input: 1, Output: 5, CachedIn: 0.10, CacheWrite: 1.25},
 			Caps:          Caps{Tools: true, ForcedToolChoice: true, Vision: true, ImageURLs: true, PDF: true, JSONSchema: true, Sampling: true, Prefill: true},

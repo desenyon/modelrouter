@@ -29,3 +29,24 @@ func TestMissingKeyVariableFailsClosed(t *testing.T) {
 		t.Fatal("accepted a blank client key")
 	}
 }
+
+func TestInvalidPricingAndBudget(t *testing.T) {
+	t.Setenv("MODELROUTER_BUDGET_USD_PER_HOUR", "2oops")
+	if _, err := Load(""); err == nil {
+		t.Fatal("ignored invalid budget")
+	}
+	t.Setenv("MODELROUTER_BUDGET_USD_PER_HOUR", "")
+	for _, value := range []string{".nan", "-.inf", "-1"} {
+		path := filepath.Join(t.TempDir(), "price.yaml")
+		if err := os.WriteFile(path, []byte("models:\n  - id: openai/gpt-6-luna\n    price: {input: "+value+", output: 1}"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		c, err := Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.BuildCatalog(); err == nil {
+			t.Fatalf("accepted invalid price %s", value)
+		}
+	}
+}

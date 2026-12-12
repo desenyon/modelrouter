@@ -1,0 +1,2 @@
+{"prompt":"Sort an array of integers","results":[{"model":"openai/gpt-6-luna","effort":"low","score":1,"cost_usd":0.0002},{"model":"openai/gpt-6.2-sol","effort":"medium","score":1,"cost_usd":0.003}]}
+{"prompt":"Design a concurrent database","results":[{"model":"openai/gpt-6-luna","effort":"low","score":0,"cost_usd":0.0003},{"model":"openai/gpt-6.2-sol","effort":"medium","score":1,"cost_usd":0.02}]}
