@@ -26,6 +26,7 @@ import (
 
 // Router is safe for concurrent use.
 type Router struct {
+	CatalogOnly bool
 	Outcomes    *outcome.Profile
 	Catalog     *catalog.Catalog
 	Predictor   *predict.Predictor
@@ -158,6 +159,9 @@ func (r *Router) Route(req *canon.Request) (*Decision, error) {
 		mode = m
 	}
 	pin := tgt.Pin
+	if r.CatalogOnly && (tgt.PassModel != "" || pin.Model != nil && !pin.Model.Enabled) {
+		return nil, fmt.Errorf("router.catalog_only requires an enabled catalog model")
+	}
 	if tgt.PassModel != "" {
 		if req.Router.MaxCostUSD > 0 || req.Router.MaxTotalCostUSD > 0 {
 			return nil, fmt.Errorf("max_cost_usd or max_total_cost_usd requires a catalogued model with known pricing; configure %q first", req.Model)

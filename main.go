@@ -90,7 +90,7 @@ Any provider model id (e.g. claude-sonnet-5-5, gpt-6.2-sol) is routed directly.`
 			b, l := srv.Router.Predictor.Size()
 			log.Info("modelrouter "+gateway.Version, "listen", cfg.Listen, "providers", strings.Join(provs, ","),
 				"mode", cfg.Router.DefaultMode, "exemplars", b, "learned", l, "budget_usd_per_hour", cfg.Budget.USDPerHour)
-			hs := &http.Server{Addr: cfg.Listen, Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second}
+			hs := &http.Server{Addr: cfg.Listen, Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 2 * time.Minute, IdleTimeout: 120 * time.Second}
 			bgDone := make(chan struct{})
 			bgCtx, bgCancel := context.WithCancel(context.Background())
 			go func() { srv.Background(bgCtx); close(bgDone) }()
@@ -106,7 +106,10 @@ Any provider model id (e.g. claude-sonnet-5-5, gpt-6.2-sol) is routed directly.`
 			log.Info("shutting down")
 			sctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			_ = hs.Shutdown(sctx)
+			if err := hs.Shutdown(sctx); err != nil {
+				log.Warn("shutdown grace period elapsed", "err", err)
+				_ = hs.Close()
+			}
 			bgCancel()
 			<-bgDone
 			return nil

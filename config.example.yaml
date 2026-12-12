@@ -41,6 +41,7 @@ models:
   #   ability: {reasoning: 0.8, coding: 0.82, math: 0.84}
 
 router:
+  catalog_only: false           # true rejects explicit disabled and uncatalogued models
   # outcomes_path: ./train.jsonl  # restrict auto routing to scored model/effort pairs
   default_mode: balance          # cost | balance | quality | fast
   # Utility = value_usd·P(success) − λ·cost − latency_usd_per_s·seconds, subject to P ≥ quality_floor.
@@ -58,6 +59,9 @@ budget:
   usd_per_hour: 0                # >0 enables the spend controller (raises λ when overspending)
 
 dispatch:
+  max_in_flight: 0              # concurrent generations + previews per process, 0 disables
+  max_per_client: 0             # concurrent requests per API key, 0 disables
+  requests_per_minute: 0        # token bucket per API key, 0 disables
   max_attempts: 3                # primary + failovers per request
   retry_ratio: 0.2               # retries/hedges allowed per primary request (token bucket)
   connect_timeout: 10s
@@ -66,7 +70,7 @@ dispatch:
   total_timeout: 20m
   hedge: false                   # race a second provider when the first is slow to start
   hedge_min_delay: 2s
-  quality_retry: true            # retry non-streaming outputs that are empty, refused, or invalid JSON
+  quality_retry: true            # retry bad output before commit, including buffered JSON and tools
 
 cache:
   enabled: true                  # exact-match; only temperature=0 / seeded / forced requests

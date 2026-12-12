@@ -2,7 +2,9 @@
 package config
 
 import (
+	"bytes"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -80,6 +82,7 @@ type ModelOverride struct {
 
 // RouterConfig controls routing objectives.
 type RouterConfig struct {
+	CatalogOnly   bool                          `yaml:"catalog_only"`
 	OutcomesPath  string                        `yaml:"outcomes_path"`
 	DefaultMode   string                        `yaml:"default_mode"`
 	Objectives    map[string]optimize.Objective `yaml:"objectives"`
@@ -95,6 +98,9 @@ type BudgetConfig struct {
 
 // DispatchConfig controls retries, hedging and timeouts.
 type DispatchConfig struct {
+	MaxInFlight       int           `yaml:"max_in_flight"`
+	MaxPerClient      int           `yaml:"max_per_client"`
+	RequestsPerMinute int           `yaml:"requests_per_minute"`
 	MaxAttempts       int           `yaml:"max_attempts"`
 	RetryRatio        float64       `yaml:"retry_ratio"`
 	ConnectTimeout    time.Duration `yaml:"connect_timeout"`
@@ -159,7 +165,7 @@ func Load(path string) (Config, error) {
 		if err != nil {
 			return Config{}, fmt.Errorf("read config: %w", err)
 		}
-		if err := yaml.Unmarshal([]byte(os.ExpandEnv(string(b))), &cfg); err != nil {
+		if err := decodeConfig(b, &cfg); err != nil {
 			return Config{}, fmt.Errorf("parse config: %w", err)
 		}
 	}
@@ -172,6 +178,41 @@ func Load(path string) (Config, error) {
 		}
 	}
 	return cfg, cfg.Validate()
+}
+
+// Expand scalar values after parsing so an unset client key cannot silently
+// collapse the key list and a secret cannot change the YAML structure.
+func decodeConfig(data []byte, c *Config) error {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	var root yaml.Node
+	if err := dec.Decode(&root); err != nil {
+		if err == io.EOF {
+			return nil
+		}
+		return err
+	}
+	if dec.Decode(new(yaml.Node)) != io.EOF {
+		return fmt.Errorf("expected one YAML document")
+	}
+	var expand func(*yaml.Node)
+	expand = func(n *yaml.Node) {
+		if n.Kind == yaml.ScalarNode && n.Tag == "!!str" && strings.Contains(n.Value, "$") {
+			n.Value = os.ExpandEnv(n.Value)
+			if n.Style == 0 && n.Value != "" {
+				// Preserve unquoted numeric and boolean settings.
+				n.Tag = ""
+				n.Tag = n.ShortTag()
+				if n.Tag == "!!null" {
+					n.Tag = "!!str"
+				}
+			}
+		}
+		for _, child := range n.Content {
+			expand(child)
+		}
+	}
+	expand(&root)
+	return root.Decode(c)
 }
 
 func applyEnv(c *Config) error {
@@ -231,7 +272,15 @@ func nonnegative(xs ...float64) bool {
 
 // Validate checks settings.
 func (c Config) Validate() error {
+	if c.Dispatch.MaxInFlight < 0 || c.Dispatch.MaxPerClient < 0 || c.Dispatch.RequestsPerMinute < 0 {
+		return fmt.Errorf("dispatch concurrency and request limits must be non-negative")
+	}
+	seenKeys := map[string]bool{}
 	for _, k := range c.APIKeys {
+		if seenKeys[k] {
+			return fmt.Errorf("api_keys: duplicate client key")
+		}
+		seenKeys[k] = true
 		if strings.TrimSpace(k) == "" {
 			return fmt.Errorf("api_keys: blank key (check environment variables)")
 		}
@@ -262,7 +311,12 @@ func (c Config) Validate() error {
 	if c.Router.ExploreRate < 0 || c.Router.ExploreRate > 0.2 {
 		return fmt.Errorf("router.explore_rate must be in [0, 0.2]")
 	}
+	seenProviders := map[string]bool{}
 	for _, e := range c.Providers.Extra {
+		if seenProviders[e.Name] {
+			return fmt.Errorf("providers.extra: duplicate provider %q", e.Name)
+		}
+		seenProviders[e.Name] = true
 		if e.Name == "" || e.BaseURL == "" {
 			return fmt.Errorf("providers.extra entries need name and base_url")
 		}

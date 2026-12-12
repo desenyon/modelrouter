@@ -50,3 +50,26 @@ func TestInvalidPricingAndBudget(t *testing.T) {
 		}
 	}
 }
+
+func TestExpandCredentialsAsScalars(t *testing.T) {
+	t.Setenv("MODELROUTER_API_KEYS", "")
+	t.Setenv("MODELROUTER_API_KEY", "")
+	t.Setenv("SECRET", "")
+	t.Setenv("LIMIT", "7")
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("api_keys:\n - ${SECRET}\ndispatch:\n  max_in_flight: ${LIMIT}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err == nil {
+		t.Fatal("missing unquoted credential enabled open access")
+	}
+	const secret = "abc\n - another-key"
+	t.Setenv("SECRET", secret)
+	c, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.APIKeys) != 1 || c.APIKeys[0] != secret || c.Dispatch.MaxInFlight != 7 {
+		t.Fatal("config scalar expansion altered structure")
+	}
+}

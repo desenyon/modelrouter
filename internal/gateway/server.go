@@ -43,10 +43,11 @@ import (
 )
 
 // Version is reported by the server and CLI.
-const Version = "4.0.0"
+const Version = "4.1.0"
 
 // Server is the gateway.
 type Server struct {
+	admission admission
 	cfg       config.Config
 	log       *slog.Logger
 	Router    *router.Router
@@ -65,6 +66,7 @@ type Server struct {
 }
 
 type metrics struct {
+	rejected *telemetry.CounterVec
 	requests *telemetry.CounterVec
 	cost     *telemetry.CounterVec
 	tokens   *telemetry.CounterVec
@@ -115,12 +117,13 @@ func New(ctx context.Context, cfg config.Config, opt Options) (*Server, error) {
 	if !cfg.Learning.Disabled {
 		s.learner = learn.New(cat, pred, learn.Config{LearningRate: cfg.Learning.LearningRate, StatePath: cfg.Learning.StatePath})
 		if err := s.learner.Load(em.Name()); err != nil {
-			log.Warn("could not load learned state", "err", err)
+			return nil, fmt.Errorf("cannot load %q, refusing to overwrite it (restore the file or set learning.disabled): %w", cfg.Learning.StatePath, err)
 		}
 	}
 	defMode, _ := optimize.ParseMode(cfg.Router.DefaultMode)
 	s.Router = &router.Router{
-		Catalog: cat, Predictor: pred, Health: s.health, Sessions: session.New(200_000, 30*time.Minute),
+		CatalogOnly: cfg.Router.CatalogOnly,
+		Catalog:     cat, Predictor: pred, Health: s.health, Sessions: session.New(200_000, 30*time.Minute),
 		Learner: s.learner, Budget: s.budget, Objectives: cfg.Objectives(), DefaultMode: defMode,
 		Ready:   func(p string) bool { _, ok := s.providers[p]; return ok },
 		Explore: cfg.Router.ExploreRate, SwitchUSD: cfg.Router.SwitchPenalty,
@@ -187,6 +190,7 @@ func (s *Server) initMetrics() {
 	r := telemetry.NewRegistry()
 	s.reg = r
 	s.m = metrics{
+		rejected: r.NewCounterVec("modelrouter_rejected_total", "Requests denied by admission limits.", "reason"),
 		requests: r.NewCounterVec("modelrouter_requests_total", "Routed requests by final model and outcome.", "model", "provider", "tier", "mode", "outcome"),
 		cost:     r.NewCounterVec("modelrouter_cost_usd_total", "Upstream spend in USD (all attempts).", "model"),
 		tokens:   r.NewCounterVec("modelrouter_tokens_total", "Tokens by model and kind.", "model", "kind"),
@@ -197,6 +201,9 @@ func (s *Server) initMetrics() {
 		latency:  r.NewHistogramVec("modelrouter_request_seconds", "End-to-end request latency.", []float64{.25, .5, 1, 2, 5, 10, 30, 60, 120}, "mode"),
 		diff:     r.NewHistogramVec("modelrouter_difficulty", "Predicted request difficulty.", []float64{.1, .2, .3, .4, .5, .6, .7, .8, .9, 1}),
 	}
+	r.NewGaugeFunc("modelrouter_in_flight", "Active generation and preview requests.", func() map[string]float64 {
+		return map[string]float64{"": float64(s.admission.count())}
+	})
 	r.NewGaugeFunc("modelrouter_budget_lambda", "Spend controller cost multiplier.", func() map[string]float64 {
 		return map[string]float64{"": s.budget.Lambda()}
 	})
@@ -221,11 +228,11 @@ func (s *Server) initMetrics() {
 func (s *Server) Handler() http.Handler { return s.mux }
 
 func (s *Server) routes() {
-	s.mux.HandleFunc("POST /v1/responses", s.auth(s.handleChat))
-	s.mux.HandleFunc("POST /responses", s.auth(s.handleChat))
-	s.mux.HandleFunc("POST /v1/chat/completions", s.auth(s.handleChat))
-	s.mux.HandleFunc("POST /chat/completions", s.auth(s.handleChat))
-	s.mux.HandleFunc("POST /v1/route", s.auth(s.handleRoute))
+	s.mux.HandleFunc("POST /v1/responses", s.auth(s.limit(s.handleChat)))
+	s.mux.HandleFunc("POST /responses", s.auth(s.limit(s.handleChat)))
+	s.mux.HandleFunc("POST /v1/chat/completions", s.auth(s.limit(s.handleChat)))
+	s.mux.HandleFunc("POST /chat/completions", s.auth(s.limit(s.handleChat)))
+	s.mux.HandleFunc("POST /v1/route", s.auth(s.limit(s.handleRoute)))
 	s.mux.HandleFunc("POST /v1/feedback", s.auth(s.handleFeedback))
 	s.mux.HandleFunc("GET /v1/models", s.auth(s.handleModels))
 	s.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, 200, map[string]any{"status": "ok"}) })
@@ -654,14 +661,20 @@ func (s *Server) after(req *canon.Request, dec *router.Decision, reqID string, r
 	if res.Err != nil {
 		outcome = res.Err.Kind.String()
 	}
+	metricID := func(id string) string {
+		if dec.Plan.Passthrough {
+			return "passthrough"
+		}
+		return id
+	}
 	for _, a := range res.Attempts {
-		s.m.attempts.Inc(a.ModelID, a.Outcome)
-		s.m.tokens.Add(float64(a.Usage.InputTokens), a.ModelID, "input")
-		s.m.tokens.Add(float64(a.Usage.OutputTokens), a.ModelID, "output")
-		s.m.tokens.Add(float64(a.Usage.CachedTokens), a.ModelID, "cached")
-		s.m.tokens.Add(float64(a.Usage.ReasoningTokens), a.ModelID, "reasoning")
+		s.m.attempts.Inc(metricID(a.ModelID), a.Outcome)
+		s.m.tokens.Add(float64(a.Usage.InputTokens), metricID(a.ModelID), "input")
+		s.m.tokens.Add(float64(a.Usage.OutputTokens), metricID(a.ModelID), "output")
+		s.m.tokens.Add(float64(a.Usage.CachedTokens), metricID(a.ModelID), "cached")
+		s.m.tokens.Add(float64(a.Usage.ReasoningTokens), metricID(a.ModelID), "reasoning")
 		if a.CostUSD > 0 {
-			s.m.cost.Add(a.CostUSD, a.ModelID)
+			s.m.cost.Add(a.CostUSD, metricID(a.ModelID))
 		}
 		if a.TTFTms > 0 && a.Outcome != "hedge_lost" {
 			s.m.ttft.Observe(a.TTFTms/1000, a.Provider)
@@ -671,7 +684,7 @@ func (s *Server) after(req *canon.Request, dec *router.Decision, reqID string, r
 	s.m.latency.Observe(time.Since(start).Seconds(), string(dec.Mode))
 	if f := res.Final; f != nil {
 		u := res.Resp.Usage
-		s.m.requests.Inc(f.ModelID, f.Model.Provider, string(f.Model.Tier), string(dec.Mode), outcome)
+		s.m.requests.Inc(metricID(f.ModelID), f.Model.Provider, string(f.Model.Tier), string(dec.Mode), outcome)
 		if res.Err == nil && res.Cache == "" {
 			s.Router.Commit(dec, f, u.InputTokens)
 		}

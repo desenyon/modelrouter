@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -69,6 +70,7 @@ type Config struct {
 
 // Learner is safe for concurrent use.
 type Learner struct {
+	persist   sync.Mutex
 	cfg       Config
 	cat       *catalog.Catalog
 	pred      *predict.Predictor
@@ -222,6 +224,9 @@ func (l *Learner) apply(d *Decision, y float64, signal string) bool {
 		ex := predict.Exemplar{D: math.Max(0, math.Min(1, label)), Axes: d.Axes, LogOut: out, Vec: d.Vec, Lex: d.Lex, Weight: 0.5 * w, Learned: true}
 		l.pmu.Lock()
 		l.pending = append(l.pending, ex)
+		if len(l.pending) > l.cfg.MaxPersisted {
+			l.pending = l.pending[1:]
+		}
 		l.pmu.Unlock()
 	}
 	c, _ := l.counts.LoadOrStore(signal, new(atomic.Uint64))
@@ -288,6 +293,8 @@ type persistedExemplar struct {
 
 // Save writes learned state atomically.
 func (l *Learner) Save(embedder string) error {
+	l.persist.Lock()
+	defer l.persist.Unlock()
 	if l.cfg.StatePath == "" {
 		return nil
 	}
@@ -313,11 +320,22 @@ func (l *Learner) Save(embedder string) error {
 	if err := os.MkdirAll(filepath.Dir(l.cfg.StatePath), 0o755); err != nil {
 		return err
 	}
-	tmp := l.cfg.StatePath + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	f, err := os.CreateTemp(filepath.Dir(l.cfg.StatePath), ".learned-*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, l.cfg.StatePath)
+	defer os.Remove(f.Name())
+	if _, err = f.Write(b); err == nil {
+		err = f.Sync()
+	}
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(f.Name(), l.cfg.StatePath)
 }
 
 // Load restores learned state (missing file is not an error). Exemplars
@@ -326,17 +344,71 @@ func (l *Learner) Load(embedder string) error {
 	if l.cfg.StatePath == "" {
 		return nil
 	}
-	b, err := os.ReadFile(l.cfg.StatePath)
+	l.persist.Lock()
+	defer l.persist.Unlock()
+	f, err := os.Open(l.cfg.StatePath)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
+	defer f.Close()
+	const maxBytes = 64 << 20
+	b, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return err
+	}
+	if len(b) > maxBytes {
+		return errors.New("learn state exceeds 64 MiB")
+	}
 	var p persisted
 	if err := json.Unmarshal(b, &p); err != nil {
 		return fmt.Errorf("learn state: %w", err)
 	}
+	if p.Version != 1 {
+		return fmt.Errorf("unsupported learn state version %d", p.Version)
+	}
+	for id, d := range p.Offsets {
+		if len(d) != int(catalog.NumAxes) || p.Observed[id] < 0 {
+			return errors.New("invalid learned offset dimensions or count")
+		}
+		for _, v := range d {
+			if math.Abs(v) > l.cfg.MaxDelta+1e-9 {
+				return errors.New("learned offset exceeds configured limit")
+			}
+		}
+	}
+	var ex []predict.Exemplar
+	if p.Embedder == embedder {
+		if len(p.Exemplars) > l.cfg.MaxPersisted {
+			p.Exemplars = p.Exemplars[len(p.Exemplars)-l.cfg.MaxPersisted:]
+		}
+		for i, e := range p.Exemplars {
+			if len(e.Axes) != int(catalog.NumAxes) || len(e.Vec) != l.pred.Dim() || e.D < 0 || e.D > 1 || e.W <= 0 || e.W > 1 || e.LogOut < 0 || e.LogOut > 50 {
+				return fmt.Errorf("invalid learned exemplar %d", i)
+			}
+			for _, v := range e.Vec {
+				if v < -1.001 || v > 1.001 {
+					return fmt.Errorf("invalid embedding at exemplar %d", i)
+				}
+			}
+			for _, v := range e.Axes {
+				if v < 0 || v > 1.001 {
+					return fmt.Errorf("invalid ability axis at exemplar %d", i)
+				}
+			}
+			for _, v := range e.Lex {
+				if math.Abs(v) > 1e9 {
+					return fmt.Errorf("invalid lexical feature at exemplar %d", i)
+				}
+			}
+			var ax catalog.Vec
+			copy(ax[:], e.Axes)
+			ex = append(ex, predict.Exemplar{D: e.D, Axes: ax, LogOut: e.LogOut, Vec: e.Vec, Lex: e.Lex, Weight: e.W, Learned: true})
+		}
+	}
+	// Publish only after validating every record.
 	l.mu.Lock()
 	for id, d := range p.Offsets {
 		var v catalog.Vec
@@ -345,15 +417,8 @@ func (l *Learner) Load(embedder string) error {
 		l.obs[id] = p.Observed[id]
 	}
 	l.mu.Unlock()
-	if p.Embedder != embedder {
-		return nil
+	if len(ex) > 0 {
+		l.pred.AddLearned(ex, true)
 	}
-	ex := make([]predict.Exemplar, 0, len(p.Exemplars))
-	for _, e := range p.Exemplars {
-		var ax catalog.Vec
-		copy(ax[:], e.Axes)
-		ex = append(ex, predict.Exemplar{D: e.D, Axes: ax, LogOut: e.LogOut, Vec: e.Vec, Lex: e.Lex, Weight: e.W, Learned: true})
-	}
-	l.pred.AddLearned(ex, true)
 	return nil
 }

@@ -1,6 +1,7 @@
 package learn
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -93,5 +94,41 @@ func TestPersistRoundTrip(t *testing.T) {
 	}
 	if err := l.Feedback("missing", 1); err != ErrUnknownRequest {
 		t.Fatalf("want ErrUnknownRequest, got %v", err)
+	}
+}
+
+func TestDamagedStateRejectedBeforePublication(t *testing.T) {
+	l, _, p := setup(t)
+	l.Remember(decision(p, "request", "openai/gpt-6-luna", "hello", 0.5), "", "")
+	if err := l.Feedback("request", 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Save("potion"); err != nil {
+		t.Fatal(err)
+	}
+	path := l.cfg.StatePath
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm()&0077 != 0 {
+		t.Fatal("state permissions")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v persisted
+	if err := json.Unmarshal(data, &v); err != nil {
+		t.Fatal(err)
+	}
+	if len(v.Exemplars) == 0 {
+		t.Fatal("missing learned example")
+	}
+	v.Exemplars[0].Vec = []float32{1}
+	data, _ = json.Marshal(v)
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	next := New(l.cat, p, l.cfg)
+	if err := next.Load("potion"); err == nil || len(next.delta) != 0 {
+		t.Fatal("corrupt state was applied")
 	}
 }

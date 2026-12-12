@@ -649,3 +649,6 @@ func trunc(s string, n int) string {
 	}
 	return s[:n] + "…"
 }
+
+// Dim is the embedding width required by this predictor.
+func (p *Predictor) Dim() int { return p.emb.Dim() }
