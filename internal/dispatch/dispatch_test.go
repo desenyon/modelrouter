@@ -342,3 +342,14 @@ func TestStructuredCommitAfterValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestEmptyStreamDoesNotCommit(t *testing.T) {
+	a := &fakeProv{name: "a", scripts: map[string]*script{"m1": {text: []string{""}}}}
+	b := &fakeProv{name: "b", scripts: map[string]*script{"m2": {text: []string{"good"}}}}
+	d, _ := newD(a, b)
+	s := &recSink{}
+	res := d.Run(t.Context(), Job{Req: req(), Plan: plan(model("m1", "a"), model("m2", "b")), Stream: true, Sink: s})
+	if res.Err != nil || s.commits != 1 || s.text.String() != "good" || res.Quality["a/m1"] != "empty" {
+		t.Fatalf("got %+v body=%q", res, s.text.String())
+	}
+}

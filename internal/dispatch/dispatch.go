@@ -120,25 +120,37 @@ type live struct {
 func (d *Dispatcher) Run(ctx context.Context, job Job) Result {
 	// For structured responses, validate the assembled output before sending
 	// anything. A retry can still recover the whole answer at this point.
-	if job.Stream && (job.Req.ResponseFormat.WantsJSON() || len(job.Req.Tools) > 0) {
-		job.Stream = false
-		res := d.Run(ctx, job)
-		if res.Err != nil || res.Final == nil {
-			return res
-		}
-		if err := job.Sink.Commit(res.Final, len(res.Attempts)); err != nil {
-			res.Err = provider.Classify(provider.ErrClientGone, "", res.Final.ModelID)
-			return res
-		}
-		res.Committed = true
-		for _, ev := range res.Resp.Events() {
-			if err := job.Sink.Event(ev); err != nil {
-				res.Err = provider.Classify(provider.ErrClientGone, "", res.Final.ModelID)
-				break
-			}
-		}
+	stream := job.Stream
+	job.Stream = stream && !job.Req.ResponseFormat.WantsJSON() && len(job.Req.Tools) == 0
+	res := d.run(ctx, job)
+	if !stream || res.Committed || res.Err != nil || res.Final == nil {
 		return res
 	}
+	if err := job.Sink.Commit(res.Final, len(res.Attempts)); err != nil {
+		res.Err = provider.Classify(provider.ErrClientGone, "", res.Final.ModelID)
+		return res
+	}
+	res.Committed = true
+	for _, ev := range res.Resp.Events() {
+		if err := job.Sink.Event(ev); err != nil {
+			res.Err = provider.Classify(provider.ErrClientGone, "", res.Final.ModelID)
+			break
+		}
+	}
+	return res
+}
+
+// Take retry tokens only for healthy candidates. Release half-open probes
+// when no budget remains for the attempt.
+func (d *Dispatcher) retryPermit(c *optimize.Candidate) bool {
+	if d.retry.Take() {
+		return true
+	}
+	d.health.Record(c.Model.Provider, c.ModelID, health.Outcome{})
+	return false
+}
+
+func (d *Dispatcher) run(ctx context.Context, job Job) Result {
 	res := Result{Quality: map[string]string{}}
 	arms := append([]*optimize.Candidate{job.Plan.Chosen}, job.Plan.Fallbacks...)
 	d.retry.Deposit()
@@ -155,17 +167,11 @@ func (d *Dispatcher) Run(ctx context.Context, job Job) Result {
 		if tried[cand.ModelID] {
 			continue
 		}
-		if lastErr != nil {
-			// After a bad request, only a different provider can plausibly succeed.
-			if lastErr.Kind == provider.KindBadRequest && badRequestProviders[cand.Model.Provider] {
-				continue
-			}
-			if !d.retry.Take() {
-				break
-			}
-		}
-		if !d.health.Acquire(cand.Model.Provider, cand.ModelID) {
+		if badRequestProviders[cand.Model.Provider] || !d.health.Acquire(cand.Model.Provider, cand.ModelID) {
 			continue
+		}
+		if lastErr != nil && !d.retryPermit(cand) {
+			break
 		}
 		tried[cand.ModelID] = true
 		attempts++
@@ -202,14 +208,18 @@ func (d *Dispatcher) Run(ctx context.Context, job Job) Result {
 		}
 		// A live stream with its first visible event (or a finished empty
 		// response) is buffered; nothing has reached the client yet.
-		if job.Stream {
+		if job.Stream && !l.done {
 			res.Committed = true
 			resp, perr := d.pump(job, l, attempts)
 			d.finishAttempt(&res, l, resp, perr)
 			res.Resp, res.Final, res.Err = resp, l.cand, perr
 			return res
 		}
-		resp, perr := d.pump(job, l, attempts)
+		// EOF without a visible event has not committed any bytes. Check
+		// empty completions and content filters before selecting a stream.
+		buffered := job
+		buffered.Stream = false
+		resp, perr := d.pump(buffered, l, attempts)
 		if perr != nil {
 			d.finishAttempt(&res, l, resp, perr)
 			lastErr = perr
@@ -225,6 +235,7 @@ func (d *Dispatcher) Run(ctx context.Context, job Job) Result {
 			// malformed structured data as a successful completion.
 			if sig == "refusal" {
 				res.Resp, res.Final = resp, l.cand
+				return res
 			}
 			lastErr = &provider.Error{Kind: provider.KindBadOutput, Provider: l.cand.Model.Provider, Model: l.cand.ModelID, Message: sig}
 			if d.cfg.QualityRetry && attempts < d.cfg.MaxAttempts {
@@ -236,9 +247,6 @@ func (d *Dispatcher) Run(ctx context.Context, job Job) Result {
 		d.finishAttempt(&res, l, resp, nil)
 		res.Resp, res.Final, res.Err = resp, l.cand, nil
 		return res
-	}
-	if res.Final != nil && !job.Stream {
-		return res // a quality-flagged answer beats an error
 	}
 	if lastErr == nil {
 		lastErr = &provider.Error{Kind: provider.KindServer, Message: "no healthy upstream available"}
@@ -282,8 +290,13 @@ func (d *Dispatcher) open(ctx context.Context, job Job, cand *optimize.Candidate
 			cancel(nil)
 			return nil, pe
 		}
-		if ev.Kind == canon.EvKeepalive {
+		if ev.Kind == canon.EvKeepalive || ev.Kind == canon.EvReasoning || (ev.Kind == canon.EvText && ev.Text == "") {
 			continue
+		}
+		if len(job.Req.Tools) == 0 && (ev.Kind == canon.EvToolStart || ev.Kind == canon.EvToolArgs) {
+			st.Close()
+			cancel(nil)
+			return nil, &provider.Error{Kind: provider.KindBadOutput, Provider: cand.Model.Provider, Model: cand.ModelID, Message: "unsolicited tool call"}
 		}
 		if len(l.buf) >= 1024 {
 			st.Close()
@@ -316,7 +329,10 @@ func (d *Dispatcher) pump(job Job, l *live, attempts int) (canon.Response, *prov
 		if ev.Kind == canon.EvKeepalive {
 			return nil
 		}
-		size += len(ev.Text) + len(ev.ToolName) + len(ev.ToolID)
+		if job.Stream && (ev.Kind == canon.EvToolStart || ev.Kind == canon.EvToolArgs) {
+			return &provider.Error{Kind: provider.KindBadOutput, Provider: l.cand.Model.Provider, Model: l.cand.ModelID, Message: "unsolicited tool call"}
+		}
+		size += len(ev.Text) + len(ev.ToolName) + len(ev.ToolID) + len(ev.Model) + len(ev.ID)
 		if size > 64<<20 || ev.ToolIndex < 0 || ev.ToolIndex >= 4096 {
 			return &provider.Error{Kind: provider.KindTransport, Provider: l.cand.Model.Provider, Model: l.cand.ModelID, Message: "invalid tool index or oversized completion"}
 		}
@@ -385,7 +401,7 @@ func (d *Dispatcher) hedged(ctx context.Context, job Job, primary, second *optim
 	for outstanding > 0 {
 		select {
 		case <-timer.C:
-			if d.retry.Take() && d.health.Acquire(second.Model.Provider, second.ModelID) {
+			if d.health.Acquire(second.Model.Provider, second.ModelID) && d.retryPermit(second) {
 				launched = true
 				outstanding++
 				go func() { l, err := d.open(sctx, job, second); ch <- out{l, err, second} }()
@@ -555,9 +571,7 @@ func Quality(r *canon.Request, resp *canon.Response) string {
 		a := strings.TrimSpace(resp.ToolCalls[i].Arguments)
 		if a == "" {
 			resp.ToolCalls[i].Arguments = "{}"
-			continue
 		}
-
 	}
 	if !r.ValidCalls(resp.ToolCalls) {
 		return "invalid_tool_args"

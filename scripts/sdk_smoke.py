@@ -16,6 +16,7 @@ import threading
 import time
 
 from openai import OpenAI
+from pydantic import BaseModel
 
 
 class Mock(BaseHTTPRequestHandler):
@@ -29,7 +30,10 @@ class Mock(BaseHTTPRequestHandler):
             event = {"choices": [{"index": 0, "delta": delta, "finish_reason": reason}]}
             self.wfile.write(f"data: {json.dumps(event)}\n\n".encode())
 
-        if body.get("tools"):
+        if body.get("response_format"):
+            send({"content": '{"value":42}'})
+            send({}, "stop")
+        elif body.get("tools"):
             fn = {"name": "lookup", "arguments": '{"q":"hi"}'}
             send({"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": fn}]})
             send({}, "tool_calls")
@@ -53,6 +57,11 @@ def check(client):
     messages = [{"role": "user", "content": "hi"}]
     chat = client.chat.completions.create(model=model, messages=messages, temperature=0)
     assert chat.choices[0].message.content == result.output_text
+    class Answer(BaseModel):
+        value: int
+
+    parsed = client.responses.parse(**options, text_format=Answer)
+    assert parsed.output_parsed.value == 42
     tools = [{"type": "function", "name": "lookup", "parameters": {"type": "object", "required": ["q"]}}]
     with client.responses.stream(**options, tools=tools, tool_choice="required") as stream:
         stream.until_done()
@@ -61,7 +70,7 @@ def check(client):
     history = [*messages, call.model_dump(exclude_none=True),
                {"type": "function_call_output", "call_id": call.call_id, "output": "ok"}]
     assert client.responses.create(model=model, input=history).output_text == "Hello world"
-    print("OpenAI SDK chat, Responses, streaming, cache, usage and function loop passed")
+    print("OpenAI SDK chat, Responses, streaming, cache, usage, Pydantic and function loop passed")
 
 
 def main():

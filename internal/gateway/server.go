@@ -214,7 +214,11 @@ func (s *Server) initMetrics() {
 			if h.State == health.Open {
 				v = 1
 			}
-			out[h.Model] = v
+			if _, ok := s.Router.Catalog.Lookup(h.Model); ok {
+				out[h.Model] = v
+			} else {
+				out["passthrough"] = max(v, out["passthrough"])
+			}
 		}
 		return out
 	}, "model")
