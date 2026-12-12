@@ -557,9 +557,14 @@ func evaluate(m *catalog.Model, effort string, delta float64, in Input, env Env)
 		cost = measured.Cost
 	}
 	ttft, tps := m.TTFTms, m.TPS
+	var liveWeight float64
 	if env.Speed != nil {
 		if ot, otps, n := env.Speed(m.ID); n >= 3 {
 			w := math.Min(1, float64(n)/20)
+			if measured.LatencyMS > 0 && ot > 0 && otps > 0 {
+				liveWeight = w
+				w = 1
+			}
 			if ot > 0 {
 				ttft = w*ot + (1-w)*ttft
 			}
@@ -569,6 +574,10 @@ func evaluate(m *catalog.Model, effort string, delta float64, in Input, env Env)
 		}
 	}
 	latency := ttft + float64(inTok)/50 /* prefill ≈ 50k tok/s */ + float64(visible+reason)/tps*1000
+
+	if measured.LatencyMS > 0 {
+		latency = (1-liveWeight)*measured.LatencyMS + liveWeight*latency
+	}
 
 	u := in.Obj.ValueUSD*p - env.Lambda*cost - in.Obj.LatencyUSD*latency/1000
 	if s := in.Session; s != nil && s.ModelID != "" && s.ModelID != m.ID {

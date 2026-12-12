@@ -8,6 +8,7 @@ import (
 	"github.com/desenyon/modelrouter/internal/canon"
 	"github.com/desenyon/modelrouter/internal/catalog"
 	"github.com/desenyon/modelrouter/internal/features"
+	"github.com/desenyon/modelrouter/internal/outcome"
 	"github.com/desenyon/modelrouter/internal/predict"
 	"github.com/desenyon/modelrouter/internal/session"
 )
@@ -314,5 +315,30 @@ func TestPlanTotalBudget(t *testing.T) {
 	in.Req.Router.MaxTotalCostUSD = 1e-12
 	if _, err := Optimize(cat, in, Env{Now: now}); err == nil {
 		t.Fatal("total budget ignored")
+	}
+}
+
+func TestMeasuredLatencyAndLiveOverride(t *testing.T) {
+	in := input("hi", 0.4, map[string]float64{"knowledge": 1}, 200)
+	in.Mode, in.Obj = ModeFast, DefaultObjectives()[ModeFast]
+	const model = "openai/gpt-6-luna"
+	in.Outcomes = &outcome.Estimates{Results: map[outcome.Arm]outcome.Result{
+		{Model: model, Effort: "low"}:  {Score: .91, Cost: .0002, LatencyMS: 9000},
+		{Model: model, Effort: "high"}: {Score: .91, Cost: .0004, LatencyMS: 700},
+	}}
+	cat := testCatalog(t)
+	plan, err := Optimize(cat, in, Env{Now: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Chosen.Effort != "high" || plan.Chosen.LatencyMs != 700 {
+		t.Fatal(plan.Chosen)
+	}
+	plan, err = Optimize(cat, in, Env{Now: now, Speed: func(string) (float64, float64, int) { return 11000, 100, 20 }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Chosen.LatencyMs < 11000 {
+		t.Fatal("live speed ignored")
 	}
 }

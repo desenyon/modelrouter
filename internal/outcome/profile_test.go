@@ -59,10 +59,10 @@ func TestRetrievalAndShrinkage(t *testing.T) {
 		t.Fatalf("fit %+v", p.Summary)
 	}
 	low := Arm{"openai/gpt-6-luna", "low"}
-	if p.Estimate([]float32{1, 0}).Results[low].Score < .99 || p.Estimate([]float32{0, 1}).Results[low].Score > .01 {
+	if p.Estimate([]float32{1, 0}, "code X").Results[low].Score < .99 || p.Estimate([]float32{0, 1}, "story X").Results[low].Score > .01 {
 		t.Fatal("ignored prompt")
 	}
-	if p.Estimate([]float32{0, 0}).Results[low].Score != .5 {
+	if p.Estimate([]float32{0, 0}, "").Results[low].Score != .5 {
 		t.Fatal("no-token request should use means")
 	}
 }

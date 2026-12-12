@@ -207,7 +207,7 @@ func (r *Router) Route(req *canon.Request) (*Decision, error) {
 	// Exact model pins retain normal catalog effort selection even when the
 	// automatic pool is restricted to measured arms.
 	if r.Outcomes != nil && pin.Kind != optimize.PinModel {
-		in.Outcomes = r.Outcomes.Estimate(vec)
+		in.Outcomes = r.Outcomes.Estimate(vec, req.LastUserText())
 	}
 	plan, err := optimize.Optimize(r.Catalog, in, env)
 	if err != nil {
