@@ -1,30 +1,30 @@
 # modelrouter
 
-**An OpenAI-compatible gateway that sends every request to the model and reasoning effort with the best expected value, across OpenAI, Anthropic and Google Gemini.**
+**Route OpenAI-compatible chat requests across OpenAI, Anthropic, Google Gemini and compatible endpoints. Measure the trade-off between answer quality and spend before deploying.**
 
-Send `model: "auto"`. For each request the router estimates how hard it is and which skills it needs. It then predicts each candidate model's chance of success and picks the arm that maximizes
+Send `model: "auto"`. The gateway selects a model and reasoning effort locally. You can start with the built-in predictor, then [train and replay a workload profile](docs/replay.md) from answers you have already scored. Both paths use the same constraints, spend controller, failover and streaming adapters.
 
-```
-U = value × P(success) − λ·cost − μ·latency      subject to hard constraints and P ≥ quality floor
+```text
+Chat Completions → request features + local Model2Vec embedding
+                                 │
+                ┌────────────────┴─────────────────┐
+                │                                  │
+      Default predictor                  Optional outcome profile
+      Difficulty and skill mix           Similar prompts and arm averages
+      Catalog prices and feedback        Measured scores and billed costs
+                │                                  │
+                └────────────────┬─────────────────┘
+                                 ↓
+              Eligible model and effort combinations
+                                 ↓
+           Quality, price, latency and switching trade-offs
+                                 ↓
+               Primary + budgeted fallbacks → stream
 ```
 
-Each candidate arm is a (model, reasoning-effort) pair. Decisions run locally after the embedder is loaded, with no extra LLM call and no network on the decision path. Native adapters handle OpenAI Responses, Anthropic Messages, and Gemini streams; the client-facing API remains Chat Completions.
+The default catalog enables 15 models and 67 model/effort combinations. The gateway filters candidates by capabilities, credentials, health and your request limits. It prefers candidates that meet the mode's quality target, then maximizes `value × quality − λ × cost − latency price × seconds − switching penalty`. An explicit positive `min_quality` is mandatory. Decisions require no remote inference once the embedder is available.
 
-```
-POST /v1/chat/completions {"model":"auto", ...}
-        │
-        ▼
- features ─► embedder (Model2Vec, pure Go) ─► difficulty δ, skill mix, output length
-        │                                         │
-        ▼                                         ▼
- constraints (context, tools, vision, keys, health) ─► optimizer over ~45 (model, effort) arms
-                                                         │  P = σ(9·(θ_model·skills − δ) + 1)
-                                                         ▼
- dispatch: stream-peek failover · effort-scaled timeouts · hedging · quality escalation
-        │
-        ▼
- learn: feedback + regenerations + invalid outputs ─► ability offsets & new exemplars
-```
+**Upgrading from v3?** Review the [migration notes](#migration) for the loopback default, model changes and stricter controls.
 
 ## Quick start
 
@@ -45,7 +45,7 @@ curl localhost:8787/v1/chat/completions -H 'Content-Type: application/json' -d '
 ```
 
 ```
-X-Modelrouter-Model: openai/gpt-6.1-sol
+X-Modelrouter-Model: openai/gpt-6.2-sol
 X-Modelrouter-Tier: sol
 X-Modelrouter-Effort: medium
 X-Modelrouter-Difficulty: 0.827
@@ -92,6 +92,22 @@ export MODELROUTER_EMBEDDER_DIR="$PWD/.cache/embedder"
 Set `embedder.auto_download: false` and point `embedder.dir` or `MODELROUTER_EMBEDDER_DIR` at the provisioned directory. Startup verifies the pinned files' SHA-256 digests and fails if required artifacts are missing or corrupt. A route preview needs the embedder but makes no generation call.
 
 
+## Preview a real request
+
+Pass a Chat Completions body on stdin or give `--request` a filename. Add `--configured` to limit the preview to configured providers. Otherwise it considers all catalog providers. Explicit `--model` and `--mode` flags override body values.
+
+```sh
+./modelrouter route --json --request - <<'JSON'
+{
+  "model": "auto",
+  "messages": [{"role": "user", "content": "Explain binary search"}],
+  "router": {"min_quality": 0.8, "max_cost_usd": 0.01, "max_total_cost_usd": 0.02}
+}
+JSON
+```
+
+Inspect `plan.chosen`, `plan.fallbacks`, `plan.planned_cost_usd`, `plan.candidates` and `plan.excluded`. The plan reports the selected policy and probability of that primary choice under exploration. This probability describes planning only. The actual model may differ after a failed attempt.
+
 ## Choosing models
 
 | `model` | Meaning |
@@ -100,17 +116,17 @@ Set `embedder.auto_download: false` and point `embedder.dir` or `MODELROUTER_EMB
 | `auto:cost` · `auto:quality` · `auto:fast` | Other objectives (also settable via `router.mode` or the `X-Modelrouter-Mode` header) |
 | `luna` · `terra` · `sol` · `astra` | Restrict to one tier; the router still picks the model and effort |
 | `openai/auto` · `anthropic/auto` · `gemini/auto` | Restrict to one provider |
-| `claude-sonnet-5-5`, `gpt-6.1-sol`, `gemini-3.8-flash`, … | Exactly that model (catalog id, upstream id or alias) |
+| `claude-sonnet-5-5`, `gpt-6.2-sol`, `gemini-3.8-flash`, … | Exactly that model (catalog id, upstream id or alias) |
 | any other `gpt-*` / `claude-*` / `gemini-*` id | Passed through to that provider |
 
-**Tiers.** The tier names follow OpenAI's own naming (gpt-6-luna < gpt-5.6-terra < gpt-6.1-sol < gpt-6-astra). Models from the other providers sit in the band they compete in:
+**Tiers.** The tier names follow OpenAI's own naming (gpt-6-luna < gpt-6.1-terra < gpt-6.2-sol < gpt-6.3-astra). Models from the other providers sit in the band they compete in:
 
 | Tier | OpenAI | Anthropic | Gemini |
 |---|---|---|---|
-| astra | gpt-6-astra | claude-fable-5-1 | — |
-| sol | gpt-6.1-sol | claude-opus-5-5 | gemini-3.1-pro-preview |
-| terra | gpt-5.6-terra | claude-sonnet-5-5 | gemini-3.8-flash |
-| luna | gpt-6-luna | claude-haiku-4-5 | gemini-3.1-flash-lite, gemini-2.5-flash-lite |
+| astra | gpt-6.3-astra | claude-fable-5-2 | gemini-4-carbon |
+| sol | gpt-6.2-sol | claude-opus-5-5 | gemini-4-neon, gemini-3.1-pro-preview |
+| terra | gpt-6.1-terra | claude-sonnet-5-5 | gemini-4-hydrogen, gemini-3.8-flash |
+| luna | gpt-6-luna | claude-haiku-5-5 | gemini-3.5-flash-lite, gemini-3.1-flash-lite |
 
 Run `modelrouter models` for prices, limits and supported efforts. Run `modelrouter doctor` to check every catalog id against each provider's live model list (`--probe` also sends one tiny request per model).
 
@@ -164,9 +180,11 @@ curl -sS localhost:8787/v1/chat/completions \
 - Structural features then adjust the estimate.
 - The output carries an uncertainty, which risk-averse modes add to the difficulty.
 
-**4. Success model.**
+**4. Default success model.**
 - An item-response-theory curve: P = σ(9·(θ − δ) + 1). θ is the model's ability dotted with the request's skill mix, plus a bonus for higher reasoning effort.
 - Every reasoning-effort level is its own arm, priced with an estimate of its hidden reasoning tokens. Choosing the effort is often the biggest saving.
+
+With `router.outcomes_path`, the router instead estimates each measured model and effort's quality and spend from the training set. The profile is optional. [See how profile fitting and deployment work](docs/replay.md).
 
 **5. Optimizer.**
 - **Hard constraints:** context window, tools, vision, remote images, PDFs, audio adapter capability, JSON schema, credentials, tier/provider pins, and expected cost caps. Breakers are checked while planning and again immediately before every dispatch, including an explicit model pin.
@@ -214,22 +232,15 @@ The built-in exemplar bank is the starting point; the router then learns from us
 - **Persistence:** state is saved to `learning.state_path` and reloaded on restart.
 - **Exploration (optional):** `router.explore_rate` sends a small share of traffic to the runner-up model, so the router learns about models it would otherwise never try.
 
-## Predictor evaluation
+## Evaluate your router
 
-The original v3 evaluation below is a historical baseline, not a new benchmark or live provider measurement. Re-run `modelrouter eval` on your checkout to compare. It scores the predictor on 53 held-out prompts it has never seen, then simulates routing against their true labels:
+`modelrouter replay` measures the scores and costs of selected answers on separate test prompts. Compare them with every fixed model, the same policy without retrieval, and the best prompt-independent mixture at the same mean spend. The [replay guide](docs/replay.md) includes the file format, research references and a reproducible five-fold study on 203 prompts and 20 models from [AutoBench](https://huggingface.co/datasets/AutoBench/router-benchmark-2026-10). Differences varied by fold and mode. Test your own workload before enabling a profile.
 
-| | |
-|---|---|
-| Difficulty Spearman ρ | **0.84** |
-| Difficulty MAE | 0.115 |
-| Under-routed (≥0.2 too easy) | 5.7% |
-| Balance mode | 98% cheaper than always using the top model; mean success P 0.925 vs 0.978 |
-| Quality mode | 85% cheaper; mean success P 0.970 vs 0.978 |
-| Decision latency | ~33µs |
+```sh
+modelrouter replay --train train.jsonl --test test.jsonl --mode balance
+```
 
-Success probabilities come from the ability priors in `internal/catalog/builtin.go`. These priors were set by hand from each model's tier and published benchmarks, so the success figures are simulated, not measured on real traffic. Feedback refines them.
-
-Known weak spot: static embeddings capture topic far better than hardness. A prompt that sits lexically close to an easy exemplar but is actually famous and hard (e.g. "prove the twin prime conjecture" next to "prove there are infinitely many primes") can be under-estimated until feedback corrects it.
+`modelrouter eval` checks the built-in difficulty predictor. With the pinned embedder, the 53 held-out prompts have a Spearman correlation of 0.840 and mean absolute error of 0.115. On 259 bank prompts, leaving each example out of both retrieval and regression yields 0.709 and 0.141 respectively. The routing section simulates success using hand-set model abilities. Only replay evaluates independent answer scores. Static embeddings can confuse similar topics with very different levels of difficulty.
 
 ## API
 
@@ -274,6 +285,7 @@ modelrouter route --model terra --json "..."
 modelrouter models
 modelrouter doctor [--probe]
 modelrouter eval
+modelrouter replay --train train.jsonl --test test.jsonl
 modelrouter embedder fetch|status
 ```
 
@@ -291,13 +303,14 @@ modelrouter embedder fetch|status
 | `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL` | Anthropic credentials/endpoint root |
 | `GEMINI_API_KEY` (or `GOOGLE_API_KEY`), `GEMINI_BASE_URL` | Gemini credentials/endpoint root |
 | `MODELROUTER_EMBEDDER_DIR` | Verified local model artifacts |
+| `MODELROUTER_OUTCOMES_PATH` | Optional training JSONL for measured automatic routing |
 | `MODELROUTER_STATE_PATH` | Learned state JSON file |
 | `MODELROUTER_DECISION_LOG` | Optional append-only JSONL decision log |
 | `MODELROUTER_BUDGET_USD_PER_HOUR` | Adaptive spend target |
 
 `/v1/*` uses client keys. `/admin/state` uses the admin key when set, otherwise client authentication. `/metrics` is public by default; `telemetry.metrics_auth: true` applies admin authentication. `/healthz` and `/readyz` are public probes. Readiness counts configured, enabled catalog models; it does not make upstream calls or evaluate current breaker state. Logs and admin data can contain upstream error messages and routing metadata; control access to them.
 
-Native providers with no key (or `disabled: true`) are excluded. Extra OpenAI-compatible providers are configured under `providers.extra`; add matching entries under `models` with ID, provider, upstream ID, tier, context, and pricing. `caps` overrides replace the complete capability set, so include all capabilities you need. Audio input currently requires native Gemini and `caps.audio: true`; setting the flag on another adapter does not add serialization support. The built-in catalog is a snapshot dated `2026-10-02`, not a live price feed. `doctor` checks current availability; `doctor --probe` also sends billable requests. It is not part of automated verification.
+Native providers with no key (or `disabled: true`) are excluded. Extra OpenAI-compatible providers are configured under `providers.extra`; add matching entries under `models` with ID, provider, upstream ID, tier, context, and pricing. `caps` overrides replace the complete capability set, so include all capabilities you need. Audio input currently requires native Gemini and `caps.audio: true`; setting the flag on another adapter does not add serialization support. The [catalog snapshot and sources](docs/catalog.md) cover the automatic pool as of December 12, 2026. Prices are static until updated or overridden. `doctor` checks current availability; `doctor --probe` also sends billable requests. It is not part of automated verification.
 
 Default state lives in the OS user configuration directory under `modelrouter/learned.json`; embedder artifacts live in the OS user cache directory under `modelrouter/potion-base-8M`. Cache entries, sessions, breaker windows, retry tokens, budget history, and recent feedback IDs are process-local. Persist the learned-state file and provision artifacts for restarts; multiple gateway replicas do not share these controls. Decision logs use a bounded queue and drop records on overflow rather than block requests, so they are diagnostics rather than a billing ledger.
 
@@ -307,6 +320,7 @@ Default state lives in the OS user configuration directory under `modelrouter/le
 |---|---|
 | `internal/api/openai`, `internal/canon` | Wire translation and common request validation |
 | `internal/features`, `internal/embed`, `internal/predict` | Structural features, local Model2Vec, kNN/ridge prediction; predictor consumes a small concurrent embedder interface |
+| `internal/outcome`, `internal/eval` | Workload profiles, held-out replay, baselines and predictor evaluation |
 | `internal/catalog`, `internal/optimize`, `internal/router` | Immutable catalog data, constrained expected-value planning, session/learning orchestration |
 | `internal/provider/*`, `internal/dispatch`, `internal/health` | Native protocols, streaming attempt lifecycle, timeout/failover/hedging and recovery |
 | `internal/cache`, `internal/session`, `internal/learn`, `internal/control` | Bounded local caches/affinity, feedback updates, spend and retry control |
@@ -350,6 +364,14 @@ SWEEP=1 go test ./internal/eval -run Sweep -v    # optional expensive tuning gri
 
 ### Migration
 
+**v4 changes**
+
+- The listener defaults to loopback. Container deployments that previously relied on all interfaces should set `MODELROUTER_LISTEN` explicitly and configure authentication.
+- Positive `min_quality` values reject infeasible requests. Omit the field for the previous best-effort mode behavior. Use `max_total_cost_usd` to reserve estimated cost across attempts.
+- The automatic pool and the `haiku` and `fable` aliases changed. Recheck allowlists, prices and capability overrides. Explicit older model IDs remain in the catalog.
+- Each client key gets separate response caching, conversation identity and feedback IDs. Identical feedback retries are idempotent. A conflicting second score returns 409.
+- The prior learning file remains compatible. Loading a workload profile is optional.
+
 From the v3 optimizer: configuration shape and virtual models are retained. Requests that relied on an over-budget fallback now fail when no arm fits; uncatalogued models with a positive cost cap require a catalog/pricing entry. Fix malformed controls instead of relying on silent coercion or dropped tools. Invalid numeric headers now return 400. Audio input is routed only to native Gemini; explicitly pinned unsupported adapters fail before generation. Cache identities now separate inclusive token limits, latency caps, sessions, and users; the cache is memory-only and starts empty on restart.
 
 Metrics now count all successful cache/shared requests (`outcome="cache_hit"` / `"cache_shared"`) while upstream token counters count all attempts, including retries, exactly once. Update dashboards that previously assumed one upstream attempt per request. Total deadlines return 504 rather than 499. Cached feedback IDs and cached non-stream explanations are now available. Feedback state remains in the existing persisted format; no migration command is required.
@@ -359,12 +381,12 @@ From v2: v3 was a breaking architectural rewrite. Replace old tier/upstream conf
 ### Compatibility and limitations
 
 - Supports Chat Completions text, function tools/results, images, inline documents, JSON modes, and streaming. Audio input (`input_audio` with base64 `data`, `format: wav|mp3`) is currently native Gemini only. Audio-output generation, hosted tools, `file_id` references, and multiple choices (`n > 1`) are unsupported. The compatibility adapter handles text/images/tools; it does not serialize documents or audio.
-- Quality, latency, input tokens, reasoning tokens, and audio costs are estimates. The quality floor relaxes to the best achievable probability if no eligible arm meets it. Output checking validates JSON syntax/tool-argument syntax, not arbitrary JSON Schema semantics or factual correctness.
+- Quality, latency, input tokens, reasoning tokens, and audio costs are estimates. Only the mode default can relax when no eligible arm meets its target. Output checking validates JSON syntax/tool-argument syntax, not arbitrary JSON Schema semantics or factual correctness.
 - `temperature: 0` or a seed is cache eligibility, not a cross-provider determinism guarantee. Some models/adapters omit unsupported sampling/seed controls. Force-caching is an explicit opt-in to replay a potentially stochastic result.
 - First-token retries can occur before client bytes; committed streams cannot transparently switch providers. Canceled hedge losers may have incurred cost that was never reported in upstream usage. Metrics cannot reconstruct that bill.
 - Cache sharing is process-local and uses the leader's lifetime. A leader cancellation can cause active followers to retry. There is no distributed singleflight, global budget, durable request queue, or per-client quota system.
 - Static embeddings capture topic better than difficulty; hand-set ability priors and historical simulation results are not live quality guarantees. The existing catalog must be maintained as provider IDs, prices, capabilities, and availability change.
-- A positive cost cap constrains each candidate's estimated cost, not aggregate retry/hedge spend or a provider invoice. Use a provider-side account limit if a strict monetary boundary is required.
+- Both cost controls apply to estimates. A provider can bill more than estimated. Use a provider-side account limit if a strict monetary boundary is required.
 
 ### Troubleshooting
 

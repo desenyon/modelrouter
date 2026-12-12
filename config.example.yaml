@@ -29,7 +29,7 @@ providers:
 
 # Patch built-in models or add new ones (run `modelrouter models` for the catalog).
 models:
-  # - id: anthropic/claude-haiku-4-5
+  # - id: anthropic/claude-haiku-5-5
   #   enabled: false                  # never auto-route here (explicit requests still work)
   # - id: openrouter/deepseek/deepseek-v4   # example: a new model on an extra provider
   #   provider: openrouter
