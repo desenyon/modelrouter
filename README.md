@@ -1,17 +1,17 @@
 # modelrouter
 
-**Route OpenAI-compatible chat requests across OpenAI, Anthropic, Google Gemini and compatible endpoints. Measure the trade-off between answer quality and spend before deploying.**
+**Route Chat Completions and Responses requests across OpenAI, Anthropic, Google Gemini and compatible endpoints. Measure the trade-off between answer quality and spend before deploying.**
 
 Send `model: "auto"`. The gateway selects a model and reasoning effort locally. You can start with the built-in predictor, then [train and replay a workload profile](docs/replay.md) from answers you have already scored. Both paths use the same constraints, spend controller, failover and streaming adapters.
 
 ```text
-Chat Completions → request features + local Model2Vec embedding
+Chat or Responses → request features + local Model2Vec embedding
                                  │
                 ┌────────────────┴─────────────────┐
                 │                                  │
       Default predictor                  Optional outcome profile
-      Difficulty and skill mix           Similar prompts and arm averages
-      Catalog prices and feedback        Measured scores and billed costs
+      Difficulty and skill mix           Neighbors, group votes and ridge
+      Catalog prices and feedback        Scores, costs and optional latency
                 │                                  │
                 └────────────────┬─────────────────┘
                                  ↓
@@ -55,7 +55,7 @@ X-Modelrouter-Cost: 0.038114
 X-Modelrouter-Routing-Us: 74
 ```
 
-Use an OpenAI Chat Completions SDK with `base_url` set to `http://127.0.0.1:8787/v1`. The gateway implements a subset of that API, listed under [compatibility](#compatibility-and-limitations); it does not expose `/v1/responses`.
+Use the OpenAI SDK with `base_url` set to `http://127.0.0.1:8787/v1`. Both [Chat Completions and stateless Responses](#compatibility-and-limitations) accept the same router controls.
 
 ```python
 from openai import OpenAI
@@ -67,6 +67,16 @@ response = client.chat.completions.create(
     extra_body={"router": {"mode": "quality", "max_cost_usd": 0.05}},
 )
 print(response.choices[0].message.content)
+
+with client.responses.stream(
+    model="auto",
+    input="Explain this race condition",
+    store=False,
+    extra_body={"router": {"mode": "balance"}},
+) as stream:
+    for event in stream:
+        if event.type == "response.output_text.delta":
+            print(event.delta, end="", flush=True)
 ```
 
 `local` is only a placeholder when gateway authentication is disabled. Set `MODELROUTER_API_KEY` (or `api_keys` in YAML) and use that key in clients when enabling authentication. **The gateway defaults to `127.0.0.1:8787` with an empty key list.** Set `MODELROUTER_LISTEN=:8787` explicitly for a container that needs to accept external traffic. Provider credentials stay on the gateway. Deployments exposed to other machines should use a TLS reverse proxy and configure client/admin authentication.
@@ -94,7 +104,7 @@ Set `embedder.auto_download: false` and point `embedder.dir` or `MODELROUTER_EMB
 
 ## Preview a real request
 
-Pass a Chat Completions body on stdin or give `--request` a filename. Add `--configured` to limit the preview to configured providers. Otherwise it considers all catalog providers. Explicit `--model` and `--mode` flags override body values.
+Pass a Chat Completions or Responses body on stdin or give `--request` a filename. Add `--configured` to limit the preview to configured providers. Otherwise it considers all catalog providers. Explicit `--model` and `--mode` flags override body values.
 
 ```sh
 ./modelrouter route --json --request - <<'JSON'
@@ -184,7 +194,7 @@ curl -sS localhost:8787/v1/chat/completions \
 - An item-response-theory curve: P = σ(9·(θ − δ) + 1). θ is the model's ability dotted with the request's skill mix, plus a bonus for higher reasoning effort.
 - Every reasoning-effort level is its own arm, priced with an estimate of its hidden reasoning tokens. Choosing the effort is often the biggest saving.
 
-With `router.outcomes_path`, the router instead estimates each measured model and effort's quality and spend from the training set. The profile is optional. [See how profile fitting and deployment work](docs/replay.md).
+With `router.outcomes_path`, the router learns quality, spend and optional latency for each measured model and effort. [See how profile fitting and deployment work](docs/replay.md).
 
 **5. Optimizer.**
 - **Hard constraints:** context window, tools, vision, remote images, PDFs, audio adapter capability, JSON schema, credentials, tier/provider pins, and expected cost caps. Breakers are checked while planning and again immediately before every dispatch, including an explicit model pin.
@@ -214,8 +224,9 @@ With `router.outcomes_path`, the router instead estimates each measured model an
   - Client disconnects and canceled hedge losers never count against a model. A canceled half-open attempt releases its probe, allowing a later request to test recovery. First-token, idle, and total-deadline expiry are timeout failures.
 - **Retry budget** (token bucket) so retries can't amplify a provider outage.
 - **Hedging (optional):** races a second provider when the first is slow to produce its first token. Both starts count toward `max_attempts`; a limit of one disables hedging for that request. Losing attempts are canceled and their streams/probes released. Providers may still bill work already performed by a canceled loser.
-- **Quality escalation (non-stream):** empty, refused, invalid-JSON or invalid-tool-argument outputs are retried on the strongest remaining arm. JSON wrapped in Markdown fences is repaired in place.
-- **Exact cache:** bounded in-memory LRU + TTL, eligible for temperature 0, a fixed seed, or explicit force. Canonical generation parameters, inclusive-token semantics, user/session identity, and routing constraints enter the key. Stream presentation and explanations do not. Non-streaming identical in-flight requests are deduplicated; each follower can cancel or time out independently. The leader owns the upstream context; a failed leader allows still-active followers to retry independently. Streaming misses are not shared or populated, but can replay a previously cached non-stream response.
+- **Output validation** checks JSON object mode, response schemas, tool choice, unique call IDs, parallel-call restrictions and each function's argument schema. Local schema references are supported. External lookups are disabled. Schemas are limited to 1 MiB each.
+- **Streaming and retries** keep plain text incremental. Requests with tools or JSON output buffer the complete answer so invalid data can be retried before the first client event. Simple Markdown fences around JSON are removed. With `quality_retry` enabled, an empty or malformed answer can use another eligible arm. If attempts run out, malformed structured answers fail. The gateway returns explicit refusals directly.
+- **Exact cache:** bounded in-memory LRU + TTL, eligible for temperature 0, a fixed seed, or explicit force. Canonical generation parameters, inclusive-token semantics, user/session identity, and routing constraints enter the key. Stream presentation and explanations do not. Non-streaming identical in-flight requests are deduplicated; each follower can cancel or time out independently. The leader owns the upstream context; a failed leader allows still-active followers to retry independently. Eligible successful streams populate the cache after completion. In-flight streaming requests are independent. Equivalent Chat Completions and Responses requests can reuse an entry across protocols.
 - **Replay accounting:** cache hits/shared answers get fresh feedback IDs, request/latency metrics, explanations, and decision-log entries. They report zero new upstream spend and do not add upstream token/attempt metrics or refresh an upstream prompt-cache timestamp. Explicit feedback works; replays do not create implicit regeneration signals.
 - **Shutdown:** the CLI drains HTTP requests for up to 30 seconds and persists learning state. Decision-log closure drains queued records, tolerates concurrent writers/repeated closure, and reports encoding/flush errors in the shutdown log.
 
@@ -234,7 +245,7 @@ The built-in exemplar bank is the starting point; the router then learns from us
 
 ## Evaluate your router
 
-`modelrouter replay` measures the scores and costs of selected answers on separate test prompts. Compare them with every fixed model, the same policy without retrieval, and the best prompt-independent mixture at the same mean spend. The [replay guide](docs/replay.md) includes the file format, research references and a reproducible five-fold study on 203 prompts and 20 models from [AutoBench](https://huggingface.co/datasets/AutoBench/router-benchmark-2026-10). Differences varied by fold and mode. Test your own workload before enabling a profile.
+`modelrouter replay` scores the router, every fixed model, the policy using training means and the best fixed mixture at the same average spend. The [replay guide](docs/replay.md) covers confidence intervals, latency, and reproducible results. Balance mode beat the cost-matched baseline by 1.07 percentage points on the 3,729-prompt xRouteBench development split. On AutoBench, gains varied by fold. Use `--require-gain` on your own separate test set to require a positive lower bound.
 
 ```sh
 modelrouter replay --train train.jsonl --test test.jsonl --mode balance
@@ -247,14 +258,15 @@ modelrouter replay --train train.jsonl --test test.jsonl --mode balance
 | Method | Path | |
 |---|---|---|
 | POST | `/v1/chat/completions` | Routed chat (streaming, tools, vision, PDFs, Gemini audio input, JSON schema); `/chat/completions` is an alias |
-| POST | `/v1/route` | Decision preview without calling an upstream; accepts a chat body or `{"prompt": "..."}` |
+| POST | `/v1/responses` | Stateless text, images, inline files, function calls, structured output and SSE events. Alias `/responses` |
+| POST | `/v1/route` | Decision preview without calling an upstream. Accepts either protocol or `{"prompt": "..."}` |
 | POST | `/v1/feedback` | Outcome feedback for a request id |
 | GET | `/v1/models` | Virtual models + catalog models with configured credentials |
 | GET | `/healthz`, `/readyz` | Liveness / readiness; readiness is 503 when no configured, enabled catalog model exists |
 | GET | `/metrics` | Prometheus: requests, cost, tokens, attempts, TTFT, routing latency, breakers, λ |
 | GET | `/admin/state` | Breakers, budget, learned offsets, cache stats |
 
-Requests must contain one JSON value, at most 64 MiB for chat/route. Invalid numbers, negative limits, unsupported effort/format/tool kinds, malformed audio, and forced tool choices without a matching function return 400. Unknown top-level SDK fields remain tolerated rather than forwarded wholesale. Unsupported hosted tools are rejected instead of silently dropped.
+Requests must contain one JSON value, at most 64 MiB for chat/route. Invalid numbers, negative limits, unsupported effort/format/tool kinds, malformed audio, and forced tool choices without a matching function return 400. Chat accepts unknown top-level fields. Responses rejects unsupported top-level fields. Unsupported hosted tools are rejected instead of silently dropped.
 
 Errors use `{"error":{"message":"...","type":"..."}}`. Authentication failures are 401; upstream rate limits are 429 (with `Retry-After` when available); upstream deadlines are 504; client cancellation uses 499; other upstream failures normally use 502. Once SSE is committed, a later error is delivered inside the stream and no replacement generation is appended.
 
@@ -314,6 +326,22 @@ Native providers with no key (or `disabled: true`) are excluded. Extra OpenAI-co
 
 Default state lives in the OS user configuration directory under `modelrouter/learned.json`; embedder artifacts live in the OS user cache directory under `modelrouter/potion-base-8M`. Cache entries, sessions, breaker windows, retry tokens, budget history, and recent feedback IDs are process-local. Persist the learned-state file and provision artifacts for restarts; multiple gateway replicas do not share these controls. Decision logs use a bounded queue and drop records on overflow rather than block requests, so they are diagnostics rather than a billing ledger.
 
+### Deployment controls
+
+Set `router.catalog_only: true` to reject explicit pins to uncatalogued or disabled models. The default permits both for compatibility. Set `dispatch.max_in_flight` for process-wide concurrency, `dispatch.max_per_client` for concurrency per gateway key and `dispatch.requests_per_minute` for a per-key token bucket. The bucket starts full and refills continuously. Each zero disables that limit. Generations and previews share limits, including cache hits. Anonymous requests share one bucket. Saturated requests get 429 and `Retry-After`. Monitor `modelrouter_in_flight` and `modelrouter_rejected_total`.
+
+The Docker image includes the checksum-verified embedder, CA certificates and a static Go binary running as UID 65532. Build with network access. Set both environment variables in the host shell before starting the server.
+
+```sh
+docker build -t modelrouter:local .
+docker run --rm --network none --read-only modelrouter:local route --json hi
+docker run --rm --read-only -p 127.0.0.1:8787:8787 \
+  -v modelrouter-state:/state -e MODELROUTER_API_KEY -e OPENAI_API_KEY \
+  modelrouter:local
+```
+
+The image binds all container interfaces. Keep the host port on loopback unless you have configured authentication and transport security. For a bind mount, ensure `/state` is writable by UID 65532.
+
 ### Package boundaries
 
 | Package | Responsibility |
@@ -343,6 +371,8 @@ For full embedding, prediction-quality, learning, and legacy gateway coverage, p
 ```sh
 go run . embedder fetch
 MODELROUTER_REQUIRE_EMBEDDER=1 ./scripts/verify.sh
+go build -o modelrouter .
+uv run scripts/sdk_smoke.py ./modelrouter  # official Python SDK and local mock upstream
 ```
 
 All model-dependent test loaders honor `MODELROUTER_EMBEDDER_DIR`; without required mode they explicitly skip if artifacts are unavailable. Required mode makes missing/corrupt artifacts fail the tests and adds compiled `embedder status`/`route --json hi` smoke checks. The [CI workflow](.github/workflows/ci.yml) downloads the checksum-pinned artifacts and runs required mode on pushes and pull requests. Provider credentials are not needed. The optional hyperparameter sweep remains excluded unless `SWEEP=1`.
@@ -364,6 +394,12 @@ SWEEP=1 go test ./internal/eval -run Sweep -v    # optional expensive tuning gri
 
 ### Migration
 
+**v4.1 changes**
+
+- Both ingress protocols use the same routing policy. Tool and JSON streams wait for validation. Malformed outputs that used to pass a syntax check can now fail. Eligible streams populate the cache.
+- Profiles are refit on startup. Re-run `replay` before relying on old quality or spend estimates. New limits are opt-in.
+- YAML environment expansion acts on scalar values. Use a separate item per key or `MODELROUTER_API_KEYS` for a comma-separated list. Invalid learning files now block startup to protect the existing file. Restore a backup, point `MODELROUTER_STATE_PATH` at a fresh file or set `learning.disabled: true`.
+
 **v4 changes**
 
 - The listener defaults to loopback. Container deployments that previously relied on all interfaces should set `MODELROUTER_LISTEN` explicitly and configure authentication.
@@ -380,11 +416,12 @@ From v2: v3 was a breaking architectural rewrite. Replace old tier/upstream conf
 
 ### Compatibility and limitations
 
+- The [Responses API](https://developers.openai.com/api/reference/resources/responses/methods/create) subset accepts string or message-array `input`, `instructions`, inline `input_file`, `input_image`, `function_call` and `function_call_output` history, function tools, `reasoning.effort`, `max_output_tokens`, `text.format`, sampling controls and `stream`. Send history inline. Stored responses, background processing, hosted tools and `previous_response_id` are unavailable. Pass the returned `resp_…` ID to `/v1/feedback`. Streams end with `response.completed`, `response.incomplete` or `response.failed`.
 - Supports Chat Completions text, function tools/results, images, inline documents, JSON modes, and streaming. Audio input (`input_audio` with base64 `data`, `format: wav|mp3`) is currently native Gemini only. Audio-output generation, hosted tools, `file_id` references, and multiple choices (`n > 1`) are unsupported. The compatibility adapter handles text/images/tools; it does not serialize documents or audio.
-- Quality, latency, input tokens, reasoning tokens, and audio costs are estimates. Only the mode default can relax when no eligible arm meets its target. Output checking validates JSON syntax/tool-argument syntax, not arbitrary JSON Schema semantics or factual correctness.
+- Quality, latency, input tokens, reasoning tokens, and audio costs are estimates. Only the mode default can relax when no eligible arm meets its target. Schema checks cannot establish factual correctness or authorize tool execution.
 - `temperature: 0` or a seed is cache eligibility, not a cross-provider determinism guarantee. Some models/adapters omit unsupported sampling/seed controls. Force-caching is an explicit opt-in to replay a potentially stochastic result.
 - First-token retries can occur before client bytes; committed streams cannot transparently switch providers. Canceled hedge losers may have incurred cost that was never reported in upstream usage. Metrics cannot reconstruct that bill.
-- Cache sharing is process-local and uses the leader's lifetime. A leader cancellation can cause active followers to retry. There is no distributed singleflight, global budget, durable request queue, or per-client quota system.
+- Cache sharing is process-local and uses the leader's lifetime. A leader cancellation can cause active followers to retry. There is no distributed singleflight, global budget, durable request queue, or shared cross-replica rate limiter.
 - Static embeddings capture topic better than difficulty; hand-set ability priors and historical simulation results are not live quality guarantees. The existing catalog must be maintained as provider IDs, prices, capabilities, and availability change.
 - Both cost controls apply to estimates. A provider can bill more than estimated. Use a provider-side account limit if a strict monetary boundary is required.
 
