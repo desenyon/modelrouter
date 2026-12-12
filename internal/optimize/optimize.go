@@ -143,18 +143,21 @@ type Exclusion struct {
 
 // Plan is the optimizer's output.
 type Plan struct {
-	Mode        Mode               `json:"mode"`
-	Objective   Objective          `json:"objective"`
-	Difficulty  float64            `json:"difficulty_risk_adjusted"`
-	Chosen      *Candidate         `json:"chosen"`
-	Fallbacks   []*Candidate       `json:"fallbacks"`
-	Table       []*Candidate       `json:"candidates"`
-	Excluded    []Exclusion        `json:"excluded,omitempty"`
-	Relaxed     bool               `json:"relaxed,omitempty"`
-	Lambda      float64            `json:"lambda"`
-	Prediction  predict.Prediction `json:"prediction"`
-	Features    features.Features  `json:"features"`
-	Passthrough bool               `json:"passthrough,omitempty"`
+	Mode           Mode               `json:"mode"`
+	PlannedCostUSD float64            `json:"planned_cost_usd"`
+	Selection      string             `json:"selection"`
+	Propensity     float64            `json:"selection_probability"`
+	Objective      Objective          `json:"objective"`
+	Difficulty     float64            `json:"difficulty_risk_adjusted"`
+	Chosen         *Candidate         `json:"chosen"`
+	Fallbacks      []*Candidate       `json:"fallbacks"`
+	Table          []*Candidate       `json:"candidates"`
+	Excluded       []Exclusion        `json:"excluded,omitempty"`
+	Relaxed        bool               `json:"relaxed,omitempty"`
+	Lambda         float64            `json:"lambda"`
+	Prediction     predict.Prediction `json:"prediction"`
+	Features       features.Features  `json:"features"`
+	Passthrough    bool               `json:"passthrough,omitempty"`
 }
 
 // DefaultMaxTokens caps wire output when the client sets no limit.
@@ -173,6 +176,12 @@ func Optimize(cat *catalog.Catalog, in Input, env Env) (*Plan, error) {
 	delta := math.Min(1, in.Pred.Difficulty+in.Obj.Risk*in.Pred.Uncertainty)
 	plan.Difficulty = round3(delta)
 
+	floor := in.Obj.Floor
+	limits := in.Req.Router
+	if limits.MinQuality > 0 {
+		floor = limits.MinQuality
+	}
+	plan.Objective.Floor = floor
 	models := cat.All()
 	if in.Pin.Kind == PinModel {
 		models = []*catalog.Model{in.Pin.Model}
@@ -187,7 +196,16 @@ func Optimize(cat *catalog.Catalog, in Input, env Env) (*Plan, error) {
 		for _, effort := range efforts(m, in) {
 			c := evaluate(m, effort, delta, in, env)
 			c.Relaxed = append([]string(nil), soft...)
-			if c.CostUSD > 0 && in.Req.Router.MaxCostUSD > 0 && c.CostUSD > in.Req.Router.MaxCostUSD {
+			c.MeetsFloor = c.P >= floor
+			if !c.MeetsFloor && limits.MinQuality > 0 {
+				plan.Excluded = append(plan.Excluded, Exclusion{m.ID, "min_quality:" + effort})
+				continue
+			}
+			if limits.MaxTotalCostUSD > 0 && c.CostUSD > limits.MaxTotalCostUSD {
+				plan.Excluded = append(plan.Excluded, Exclusion{m.ID, "max_total_cost:" + effort})
+				continue
+			}
+			if limits.MaxCostUSD > 0 && c.CostUSD > limits.MaxCostUSD {
 				plan.Excluded = append(plan.Excluded, Exclusion{m.ID, "max_cost:" + effort})
 				continue
 			}
@@ -212,16 +230,33 @@ func Optimize(cat *catalog.Catalog, in Input, env Env) (*Plan, error) {
 	if len(pool) == 0 {
 		return plan, fmt.Errorf("no model can serve this request (%d excluded)", len(plan.Excluded))
 	}
-	floor := in.Obj.Floor
-	if in.Req.Router.MinQuality > 0 {
-		floor = in.Req.Router.MinQuality
+	best, prob := choose(pool, floor, env)
+	plan.Chosen, plan.Propensity = best, prob
+	plan.Selection = "max_utility"
+	if best.Explore {
+		plan.Selection = "exploration"
+	} else if !best.MeetsFloor {
+		plan.Selection = "best_available"
 	}
-	best := choose(pool, floor, env)
-	plan.Chosen = best
-	plan.Fallbacks = fallbacks(pool, best, floor, 3)
-	if len(plan.Fallbacks) < 2 && !plan.Relaxed && len(relaxed) > 0 {
-		// Relaxed arms are still better than failing outright.
-		plan.Fallbacks = append(plan.Fallbacks, fallbacks(relaxed, best, floor, 2-len(plan.Fallbacks))...)
+	// Reserve the whole plan up front. Dispatch may reorder or race alternatives.
+	plan.PlannedCostUSD = best.CostUSD
+	seen := map[string]bool{best.ModelID: true}
+	add := func(arms []*Candidate, limit int) {
+		for _, c := range fallbacks(arms, best, floor, len(arms)) {
+			if len(plan.Fallbacks) >= limit {
+				break
+			}
+			if seen[c.ModelID] || (limits.MaxTotalCostUSD > 0 && plan.PlannedCostUSD+c.CostUSD > limits.MaxTotalCostUSD) {
+				continue
+			}
+			plan.Fallbacks = append(plan.Fallbacks, c)
+			plan.PlannedCostUSD += c.CostUSD
+			seen[c.ModelID] = true
+		}
+	}
+	add(pool, 3)
+	if !plan.Relaxed && len(plan.Fallbacks) < 2 {
+		add(relaxed, 2)
 	}
 	sort.SliceStable(pool, func(i, j int) bool {
 		if pool[i].MeetsFloor != pool[j].MeetsFloor {
@@ -229,17 +264,13 @@ func Optimize(cat *catalog.Catalog, in Input, env Env) (*Plan, error) {
 		}
 		return pool[i].Utility > pool[j].Utility
 	})
-	n := len(pool)
-	if n > 12 {
-		n = 12
-	}
-	plan.Table = pool[:n]
+	plan.Table = pool
 	return plan, nil
 }
 
 // choose: among arms meeting the floor maximize utility; if none meet it,
 // take the cheapest arm within 0.02 of the best achievable P.
-func choose(pool []*Candidate, floor float64, env Env) *Candidate {
+func choose(pool []*Candidate, floor float64, env Env) (*Candidate, float64) {
 	var feasible []*Candidate
 	for _, c := range pool {
 		c.MeetsFloor = c.P >= floor
@@ -249,17 +280,20 @@ func choose(pool []*Candidate, floor float64, env Env) *Candidate {
 	}
 	if len(feasible) > 0 {
 		sort.SliceStable(feasible, func(i, j int) bool { return feasible[i].Utility > feasible[j].Utility })
-		if env.Explore > 0 && env.Rand != nil && len(feasible) > 1 && env.Rand.Float64() < env.Explore {
+		if env.Explore > 0 && env.Rand != nil && len(feasible) > 1 {
 			// Bounded exploration: a different, still-feasible model gives the
 			// learner signal about arms the policy would otherwise never try.
 			for _, c := range feasible[1:] {
 				if c.Model != feasible[0].Model {
-					c.Explore = true
-					return c
+					if env.Rand.Float64() < env.Explore {
+						c.Explore = true
+						return c, env.Explore
+					}
+					return feasible[0], 1 - env.Explore
 				}
 			}
 		}
-		return feasible[0]
+		return feasible[0], 1
 	}
 	maxP := 0.0
 	for _, c := range pool {
@@ -271,7 +305,7 @@ func choose(pool []*Candidate, floor float64, env Env) *Candidate {
 			best = c
 		}
 	}
-	return best
+	return best, 1
 }
 
 // fallbacks returns up to n distinct-model alternatives ordered for failover:
@@ -286,7 +320,7 @@ func fallbacks(pool []*Candidate, chosen *Candidate, floor float64, n int) []*Ca
 		if c.Model == chosen.Model {
 			continue
 		}
-		if cur, ok := byModel[c.Model]; !ok || c.Utility > cur.Utility {
+		if cur, ok := byModel[c.Model]; !ok || (c.MeetsFloor && !cur.MeetsFloor) || (c.MeetsFloor == cur.MeetsFloor && c.Utility > cur.Utility) {
 			byModel[c.Model] = c
 		}
 	}
@@ -354,7 +388,7 @@ func constraints(m *catalog.Model, in Input, env Env) (hard string, soft []strin
 	f := in.Feat
 	tf := tokenFactor(env, m.Provider)
 	need := int(float64(f.InputTokens) * tf)
-	if need > m.InputLimit() || need+minOut(in) > m.Context {
+	if need > m.InputLimit() || minOut(in) > m.Context-need {
 		return "context_window", nil
 	}
 	caps := m.Caps
@@ -480,6 +514,12 @@ func evaluate(m *catalog.Model, effort string, delta float64, in Input, env Env)
 		reason = 0
 	}
 
+	maxTok := WireLimit(in.Req, m, inTok, reason)
+	// Inclusive caps constrain the combined output, including hidden reasoning.
+	if total := visible + reason; total > maxTok {
+		visible = int(float64(visible) * float64(maxTok) / float64(total))
+		reason = maxTok - visible
+	}
 	cached := 0
 	if s := in.Session; s != nil && s.ModelID == m.ID && env.Now.Sub(s.At) < cacheTTL(m.Provider) {
 		cached = int(float64(min(s.InputTokens, inTok)) * 0.95)
@@ -512,19 +552,28 @@ func evaluate(m *catalog.Model, effort string, delta float64, in Input, env Env)
 		}
 		u -= pen
 	}
-	maxTok := in.Feat.MaxTokens
-	if maxTok <= 0 {
-		maxTok = DefaultMaxTokens
-	}
-	if maxTok > m.MaxOutput {
-		maxTok = m.MaxOutput
-	}
 	return &Candidate{
-		Model: m, ModelID: m.ID, Tier: m.Tier, Effort: effort, P: round3(p), Ability: round3(theta),
+		Model: m, ModelID: m.ID, Tier: m.Tier, Effort: effort, P: p, Ability: round3(theta),
 		CostUSD: cost, LatencyMs: math.Round(latency), Utility: u,
 		InTokens: inTok, OutTokens: visible, ReasonToks: reason, CachedToks: cached, MaxTokens: maxTok,
 		penaltyNote: note,
 	}
+}
+
+// WireLimit bounds the upstream completion by both remaining context and output limits.
+func WireLimit(r *canon.Request, m *catalog.Model, input, reasoning int) int {
+	limit := m.MaxOutput
+	if m.Context > 0 {
+		limit = min(limit, m.Context-input)
+	}
+	if r.MaxTokens <= 0 {
+		return min(limit, DefaultMaxTokens)
+	}
+	n := min(limit, r.MaxTokens)
+	if !r.MaxTokensInclusive && reasoning > 0 {
+		n += min(limit-n, max(1024, min(32000, reasoning*3/2)))
+	}
+	return n
 }
 
 func effortOrDefault(m *catalog.Model, e string) string {

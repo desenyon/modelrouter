@@ -245,11 +245,11 @@ func TestWireMaxTokensAddsReasoningAllowance(t *testing.T) {
 	c := &optimize.Candidate{Model: m, ReasonToks: 4000, MaxTokens: 500}
 	r := req()
 	r.MaxTokens = 500
-	if got := wireMaxTokens(r, c); got != 500+6000 {
+	if got := optimize.WireLimit(r, c.Model, c.InTokens, c.ReasonToks); got != 500+6000 {
 		t.Fatalf("visible max_tokens should get allowance, got %d", got)
 	}
 	r.MaxTokensInclusive = true
-	if got := wireMaxTokens(r, c); got != 500 {
+	if got := optimize.WireLimit(r, c.Model, c.InTokens, c.ReasonToks); got != 500 {
 		t.Fatalf("inclusive limit must pass through, got %d", got)
 	}
 }

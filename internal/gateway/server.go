@@ -332,6 +332,7 @@ func applyHeaders(r *http.Request, req *canon.Request) error {
 		header string
 		dst    *float64
 	}{
+		{"X-Modelrouter-Max-Total-Cost", &req.Router.MaxTotalCostUSD},
 		{"X-Modelrouter-Max-Cost", &req.Router.MaxCostUSD},
 		{"X-Modelrouter-Max-Latency", &req.Router.MaxLatencyMs},
 		{"X-Modelrouter-Min-Quality", &req.Router.MinQuality},
@@ -398,7 +399,14 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	// Response cache (deterministic requests only).
 	var ckey string
 	if s.cache != nil && cache.Cacheable(req) {
-		ckey = cache.Key(req, req.Client+strings.ToLower(req.Model)+"|"+string(dec.Mode))
+		// Include ordered eligible attempts so policy changes cannot replay
+		// a now-disallowed arm, including a previously successful fallback.
+		var identity strings.Builder
+		fmt.Fprintf(&identity, "%q/%q", req.Client, dec.Mode)
+		for _, c := range append([]*optimize.Candidate{dec.Plan.Chosen}, dec.Plan.Fallbacks...) {
+			fmt.Fprintf(&identity, "/%q/%q", c.ModelID, c.Effort)
+		}
+		ckey = cache.Key(req, identity.String())
 		if ent, ok := s.cache.Get(ckey); ok {
 			s.m.cache.Inc("hit")
 			res = s.serveCached(w, req, dec, reqID, ent, "hit")
@@ -703,6 +711,7 @@ func decisionRecord(req *canon.Request, dec *router.Decision, id string, res *di
 		"ts": time.Now().UTC().Format(time.RFC3339Nano), "id": id, "requested": req.Model, "mode": dec.Mode,
 		"difficulty": dec.Plan.Prediction.Difficulty, "uncertainty": dec.Plan.Prediction.Uncertainty,
 		"axes": dec.Plan.Prediction.Axes.Map(), "features": dec.Plan.Features,
+		"selection": dec.Plan.Selection, "selection_probability": dec.Plan.Propensity, "planned_cost_usd": dec.Plan.PlannedCostUSD,
 		"chosen": dec.Plan.Chosen, "fallbacks": dec.Plan.Fallbacks, "lambda": dec.Plan.Lambda,
 		"attempts": res.Attempts, "cost_usd": res.CostUSD, "duration_ms": dur.Milliseconds(),
 		"routing_us": dec.RoutingTime.Microseconds(), "stream": req.Stream, "cache": res.Cache,
@@ -727,12 +736,21 @@ func (s *Server) handleRoute(w http.ResponseWriter, r *http.Request) {
 	body := buf.Bytes()
 	var short struct {
 		Prompt string `json:"prompt"`
-		Model  string `json:"model"`
 		Mode   string `json:"mode"`
 	}
 	if json.Unmarshal(body, &short) == nil && short.Prompt != "" {
-		b, _ := json.Marshal(map[string]any{"model": short.Model, "messages": []map[string]string{{"role": "user", "content": short.Prompt}}, "router": map[string]any{"mode": short.Mode}})
-		body = b
+		var fields map[string]json.RawMessage
+		_ = json.Unmarshal(body, &fields)
+		if _, ok := fields["messages"]; ok {
+			writeError(w, 400, "provide either prompt or messages", "invalid_request_error")
+			return
+		}
+		fields["messages"], _ = json.Marshal([]map[string]string{{"role": "user", "content": short.Prompt}})
+		if short.Mode != "" {
+			fields["optimize_for"], _ = json.Marshal(short.Mode)
+		}
+		delete(fields, "prompt")
+		body, _ = json.Marshal(fields)
 	}
 	req, err := apiopenai.Decode(bytes.NewReader(body))
 	if err != nil {

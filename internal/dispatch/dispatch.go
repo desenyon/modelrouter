@@ -234,7 +234,7 @@ func (d *Dispatcher) open(ctx context.Context, job Job, cand *optimize.Candidate
 	defer timer.Stop()
 	call := &provider.Call{
 		Req: job.Req, Model: cand.Model, UpstreamID: cand.Model.UpstreamID, Effort: cand.Effort,
-		MaxTokens: wireMaxTokens(job.Req, cand), CacheHint: job.CacheHint, SessionKey: job.SessionKey, RequestID: job.RequestID,
+		MaxTokens: cand.MaxTokens, CacheHint: job.CacheHint, SessionKey: job.SessionKey, RequestID: job.RequestID,
 	}
 	st, err := prov.Open(actx, call)
 	if err != nil {
@@ -434,30 +434,6 @@ func (d *Dispatcher) firstTokenTimeout(c *optimize.Candidate) time.Duration {
 	t := time.Duration(float64(d.cfg.FirstTokenTimeout) * scale)
 	t += time.Duration(c.InTokens/20000) * time.Second // long-prompt prefill
 	return t
-}
-
-// wireMaxTokens converts the client's limit into the upstream's (which
-// counts reasoning tokens on every current provider).
-func wireMaxTokens(r *canon.Request, c *optimize.Candidate) int {
-	limit := c.Model.MaxOutput
-	if r.MaxTokens <= 0 {
-		return c.MaxTokens
-	}
-	n := r.MaxTokens
-	if !r.MaxTokensInclusive && c.ReasonToks > 0 {
-		allowance := c.ReasonToks * 3 / 2
-		if allowance < 1024 {
-			allowance = 1024
-		}
-		if allowance > 32000 {
-			allowance = 32000
-		}
-		n += allowance
-	}
-	if limit > 0 && n > limit {
-		n = limit
-	}
-	return n
 }
 
 // classify maps an attempt error using the attempt context's cancel cause

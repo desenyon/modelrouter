@@ -166,6 +166,9 @@ Any provider model id (e.g. claude-sonnet-5-5, gpt-6.1-sol) is routed directly.`
 				return printJSON(cat.All())
 			}
 			ready := map[string]bool{"openai": cfg.Providers.OpenAI.APIKey != "", "anthropic": cfg.Providers.Anthropic.APIKey != "", "gemini": cfg.Providers.Gemini.APIKey != ""}
+			for _, e := range cfg.Providers.Extra {
+				ready[e.Name] = e.APIKey != ""
+			}
 			tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
 			fmt.Fprintln(tw, "TIER\tMODEL\tAUTO\tKEY\tCONTEXT\tOUT\t$IN/M\t$OUT/M\tEFFORTS")
 			now := time.Now()
@@ -326,6 +329,9 @@ func previewServer(ctx context.Context, cfg config.Config, configuredOnly bool) 
 	opt := gateway.Options{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	if !configuredOnly {
 		opt.Providers = map[string]provider.Provider{"openai": nil, "anthropic": nil, "gemini": nil}
+		for _, e := range cfg.Providers.Extra {
+			opt.Providers[e.Name] = nil
+		}
 	}
 	cfg.Telemetry.DecisionLog = ""
 	return gateway.New(ctx, cfg, opt)
@@ -340,6 +346,7 @@ func printPlan(p *optimize.Plan, took time.Duration) {
 	}
 	fmt.Printf(")\n\n")
 	fmt.Printf("mode         %s   floor P≥%.2f   value $%.3f   λ %.2f\n", p.Mode, p.Objective.Floor, p.Objective.ValueUSD, p.Lambda)
+	fmt.Printf("selection    %s   probability %.3f   all planned attempts $%.6f\n", p.Selection, p.Propensity, p.PlannedCostUSD)
 	fmt.Printf("difficulty   %.3f ± %.3f  (semantic %.3f: knn %.3f, ridge %.3f; max sim %.2f) → risk-adjusted %.3f\n",
 		pr.Difficulty, pr.Uncertainty, pr.Semantic, pr.KNN, pr.Ridge, pr.MaxSim, p.Difficulty)
 	type kv struct {

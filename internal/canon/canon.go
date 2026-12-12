@@ -62,16 +62,17 @@ type Request struct {
 // RouterOptions are per-request routing controls (body "router" extension or
 // X-Modelrouter-* headers).
 type RouterOptions struct {
-	Mode         string   `json:"mode,omitempty"`           // cost|balance|quality|fast
-	MaxCostUSD   float64  `json:"max_cost_usd,omitempty"`   // hard ceiling on expected cost
-	MaxLatencyMs float64  `json:"max_latency_ms,omitempty"` // soft ceiling on expected latency
-	MinQuality   float64  `json:"min_quality,omitempty"`    // override success-probability floor
-	Allow        []string `json:"allow,omitempty"`          // model ids / providers / tiers allowed
-	Deny         []string `json:"deny,omitempty"`
-	SessionID    string   `json:"session_id,omitempty"`
-	Explain      bool     `json:"explain,omitempty"`
-	NoCache      bool     `json:"no_cache,omitempty"`
-	ForceCache   bool     `json:"force_cache,omitempty"`
+	Mode            string   `json:"mode,omitempty"`               // cost|balance|quality|fast
+	MaxTotalCostUSD float64  `json:"max_total_cost_usd,omitempty"` // all planned attempts combined
+	MaxCostUSD      float64  `json:"max_cost_usd,omitempty"`       // hard ceiling on expected cost
+	MaxLatencyMs    float64  `json:"max_latency_ms,omitempty"`     // soft ceiling on expected latency
+	MinQuality      float64  `json:"min_quality,omitempty"`        // override success-probability floor
+	Allow           []string `json:"allow,omitempty"`              // model ids / providers / tiers allowed
+	Deny            []string `json:"deny,omitempty"`
+	SessionID       string   `json:"session_id,omitempty"`
+	Explain         bool     `json:"explain,omitempty"`
+	NoCache         bool     `json:"no_cache,omitempty"`
+	ForceCache      bool     `json:"force_cache,omitempty"`
 }
 
 // Message is one conversation turn.

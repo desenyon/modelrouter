@@ -47,7 +47,10 @@ var fallbackModels = map[string]bool{"claude-fable-5-1": true, "claude-opus-5-5"
 func (a *Adapter) Open(ctx context.Context, call *provider.Call) (provider.Stream, error) {
 	body := BuildRequest(call)
 	var betas []string
-	if a.serverFallbacks && fallbackModels[call.UpstreamID] {
+	// Provider-side replacements cannot be checked against the client's policy.
+	r := call.Req.Router
+	unrestricted := r.MaxCostUSD == 0 && r.MaxTotalCostUSD == 0 && r.MinQuality == 0 && len(r.Allow) == 0 && len(r.Deny) == 0
+	if a.serverFallbacks && unrestricted && fallbackModels[call.UpstreamID] {
 		body["fallbacks"] = "default"
 		betas = append(betas, "server-side-fallback-2026-07-01")
 	}

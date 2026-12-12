@@ -256,3 +256,60 @@ func TestPinnedModelStillRespectsMaxCost(t *testing.T) {
 		t.Fatal("model pin bypassed cap")
 	}
 }
+
+func TestExplicitFloorIsHardEvenForFallbacks(t *testing.T) {
+	in := input("design", .65, map[string]float64{"coding": 1}, 1800)
+	in.Req.Router.MinQuality = .91
+	plan, err := Optimize(testCatalog(t), in, Env{Now: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range append([]*Candidate{plan.Chosen}, plan.Fallbacks...) {
+		if !c.MeetsFloor || c.P < .91 {
+			t.Errorf("below-floor arm %+v", c)
+		}
+	}
+	in.Req.Router.MinQuality = 1
+	if _, err := Optimize(testCatalog(t), in, Env{Now: now}); err == nil {
+		t.Fatal("impossible explicit floor relaxed")
+	}
+}
+
+func TestPlanBounds(t *testing.T) {
+	in := input("solve", .7, map[string]float64{"math": 1}, 4000)
+	cat := testCatalog(t)
+	in.Req.MaxTokens = 100
+	in.Feat.MaxTokens = 100
+	in.Req.MaxTokensInclusive = true
+	p, err := Optimize(cat, in, Env{Now: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range p.Table {
+		if c.OutTokens+c.ReasonToks > 100 {
+			t.Fatalf("estimated more tokens than wire limit: %+v", c)
+		}
+	}
+	in.Feat.MaxTokens = int(^uint(0) >> 1)
+	if _, err := Optimize(cat, in, Env{Now: now}); err == nil {
+		t.Fatal("context check overflow")
+	}
+}
+
+func TestPlanTotalBudget(t *testing.T) {
+	in := input("solve", .55, map[string]float64{"math": 1}, 1000)
+	cat := testCatalog(t)
+	p, err := Optimize(cat, in, Env{Now: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.Req.Router.MaxTotalCostUSD = p.Chosen.CostUSD
+	p, err = Optimize(cat, in, Env{Now: now})
+	if err != nil || len(p.Fallbacks) != 0 || p.PlannedCostUSD > in.Req.Router.MaxTotalCostUSD {
+		t.Fatalf("budget includes no retry: %+v %v", p, err)
+	}
+	in.Req.Router.MaxTotalCostUSD = 1e-12
+	if _, err := Optimize(cat, in, Env{Now: now}); err == nil {
+		t.Fatal("total budget ignored")
+	}
+}

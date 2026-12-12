@@ -93,7 +93,7 @@ func ParseTarget(cat *catalog.Catalog, name string) (Target, error) {
 			if t, ok := catalog.ParseTier(rest); ok {
 				return Target{Pin: optimize.Pin{Kind: optimize.PinTier, Tier: t}}, nil
 			}
-			if isProvider(rest) {
+			if isProvider(cat, rest) {
 				return Target{Pin: optimize.Pin{Kind: optimize.PinProvider, Provider: normProvider(rest)}}, nil
 			}
 		}
@@ -101,7 +101,7 @@ func ParseTarget(cat *catalog.Catalog, name string) (Target, error) {
 	if t, ok := catalog.ParseTier(n); ok {
 		return Target{Pin: optimize.Pin{Kind: optimize.PinTier, Tier: t}}, nil
 	}
-	if p, rest, ok := strings.Cut(n, "/"); ok && rest == "auto" && isProvider(p) {
+	if p, rest, ok := strings.Cut(n, "/"); ok && rest == "auto" && isProvider(cat, p) {
 		return Target{Pin: optimize.Pin{Kind: optimize.PinProvider, Provider: normProvider(p)}}, nil
 	}
 	if m, ok := cat.Lookup(name); ok {
@@ -114,10 +114,15 @@ func ParseTarget(cat *catalog.Catalog, name string) (Target, error) {
 	return Target{PassProvider: prov, PassModel: up}, nil
 }
 
-func isProvider(s string) bool {
+func isProvider(cat *catalog.Catalog, s string) bool {
 	switch s {
 	case "openai", "anthropic", "gemini", "google":
 		return true
+	}
+	for _, m := range cat.All() {
+		if m.Provider == s {
+			return true
+		}
 	}
 	return false
 }
@@ -152,8 +157,8 @@ func (r *Router) Route(req *canon.Request) (*Decision, error) {
 	}
 	pin := tgt.Pin
 	if tgt.PassModel != "" {
-		if req.Router.MaxCostUSD > 0 {
-			return nil, fmt.Errorf("max_cost_usd requires a catalogued model with known pricing; configure %q first", req.Model)
+		if req.Router.MaxCostUSD > 0 || req.Router.MaxTotalCostUSD > 0 {
+			return nil, fmt.Errorf("max_cost_usd or max_total_cost_usd requires a catalogued model with known pricing; configure %q first", req.Model)
 		}
 		// Explicit, uncatalogued model: synthesize an entry so it can be dispatched.
 		pin = optimize.Pin{Kind: optimize.PinModel, Model: passthroughModel(tgt.PassProvider, tgt.PassModel)}

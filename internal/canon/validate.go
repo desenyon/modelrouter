@@ -19,6 +19,7 @@ func (r *Request) Validate() error {
 		name       string
 		value, max float64
 	}{
+		{"router.max_total_cost_usd", r.Router.MaxTotalCostUSD, math.MaxFloat64},
 		{"router.max_cost_usd", r.Router.MaxCostUSD, math.MaxFloat64},
 		{"router.max_latency_ms", r.Router.MaxLatencyMs, math.MaxFloat64},
 		{"router.min_quality", r.Router.MinQuality, 1},

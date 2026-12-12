@@ -308,3 +308,18 @@ func TestClientIsolationAndIdempotentFeedback(t *testing.T) {
 		t.Fatalf("got %d labels for one response", n)
 	}
 }
+
+func TestShortPreviewPreservesConstraints(t *testing.T) {
+	s, _ := offlineServer(t)
+	for _, body := range []string{
+		`{"prompt":"hi","router":{"max_cost_usd":1e-12}}`,
+		`{"prompt":"hi","router":{"deny":["openai"]}}`,
+		`{"prompt":"hi","router":{"min_quality":1}}`,
+		`{"prompt":"hi","router":{"max_total_cost_usd":-1}}`,
+		`{"prompt":"hi","messages":[{"role":"user","content":"other"}]}`,
+	} {
+		if w := request(s, "/v1/route", body, nil); w.Code != 400 {
+			t.Errorf("ignored control in %s: %d", body, w.Code)
+		}
+	}
+}

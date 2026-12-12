@@ -120,15 +120,16 @@ Run `modelrouter models` for prices, limits and supported efforts. Run `modelrou
 |---|---|---|
 | `mode` | `X-Modelrouter-Mode` | `cost`, `balance`, `quality`, `fast`; overrides the model's mode suffix |
 | `max_cost_usd` | `X-Modelrouter-Max-Cost` | Hard ceiling on **estimated cost of each candidate attempt**; 0 disables it |
+| `max_total_cost_usd` | `X-Modelrouter-Max-Total-Cost` | Hard ceiling on the sum of estimated costs for the primary and every planned fallback, including potential hedges |
 | `max_latency_ms` | `X-Modelrouter-Max-Latency` | Soft estimated latency ceiling; may relax when no arm fits |
-| `min_quality` | `X-Modelrouter-Min-Quality` | Probability floor in [0,1]; 0 uses the mode default |
+| `min_quality` | `X-Modelrouter-Min-Quality` | Hard predicted quality minimum for all attempts in (0,1]. Zero uses the mode target, which can relax if unattainable |
 | `allow`, `deny` | `X-Modelrouter-Allow`, `X-Modelrouter-Deny` | Arrays in JSON, comma-separated values in headers; model IDs, aliases, providers, or tiers; deny wins |
 | `session_id` | `X-Modelrouter-Session` | Explicit conversation affinity/cache partition |
 | `explain` | `X-Modelrouter-Explain: true` | Adds `modelrouter` decision data to non-stream responses, including cache replays |
 | `no_cache` | `Cache-Control: no-cache` or `no-store` | Bypass exact cache and in-flight sharing |
 | `force_cache` | `X-Modelrouter-Cache: force` | Opt in despite potentially stochastic generation; `no_cache` wins |
 
-Cost caps apply to the chosen arm **and all fallbacks**, including pinned models and relaxed plans. If none fit, chat returns 503 without calling an upstream (route preview returns 400). Uncatalogued passthrough models have unknown prices and reject a positive cost cap with 400; add a priced catalog entry first. Estimates are not billing guarantees: retries/hedges are separate attempts, and actual tokens, provider audio pricing, cache use, and hidden reasoning can differ. `budget.usd_per_hour` is an adaptive spend target, not a hard payment limit.
+Cost caps apply to the chosen arm **and all fallbacks**, including pinned models and relaxed plans. If none fit, chat returns 503 without calling an upstream (route preview returns 400). Uncatalogued passthrough models have unknown prices and reject a positive cost cap with 400; add a priced catalog entry first. The planner reserves the full fallback list against the total cap even if dispatch stops early. Actual invoices can differ because of token estimates, provider audio pricing, cache use and hidden reasoning. Anthropic server-side fallbacks are disabled with either cap, explicit quality minimum or allow/deny controls. `budget.usd_per_hour` is an adaptive spend target, not a hard payment limit.
 
 Example combining a provider restriction, cap, and explanation:
 
